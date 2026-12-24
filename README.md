@@ -1,106 +1,80 @@
 # OpenDrive
 
-**OpenDrive** is an open-source shared cloud drive built for **humans and AI tools** to work on the same files together — without overwriting each other, without paying bandwidth fees, and without needing a terminal to get started.
+**A free, private cloud drive where your team and AI tools can work on the same files together.**
+
+OpenDrive is like Google Drive or Dropbox — except **you own it**, it runs on your own Cloudflare account for **\$0/month to start**, and your AI helpers can read, search, and edit files right beside you without overwriting your work.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mrdulasolutions/OpenDrive)
 
-### Start in 60 seconds (no coding or terminal needed)
-1. Click **Deploy to Cloudflare** above (a free Cloudflare account gives you **10 GB free with \$0 download fees**).
-2. Open your new OpenDrive web link and click **Create my drive**.
-3. Save your **Recovery Card**, drag in a file, or click **Connect AI** to hook up **Claude Code, Grok Build, Hermes, OpenClaw, OpenCode, OpenWork, OpenAI Codex, or Antigravity** in one click!
+---
 
-> **Zero-CLI setup:** Cloudflare provisions your database (D1), file storage (R2), Git-native storage (Artifacts), live sync engine (Durable Object), and email binding automatically — and OpenDrive self-initializes all D1 tables on the very first visit!
-> **Before clicking Deploy:** Make sure **R2** is enabled once in your Cloudflare Dashboard (free 10 GB/mo). If your Cloudflare account does not have the Artifacts beta enabled yet, remove the 6-line `"artifacts"` block from `wrangler.jsonc` in your fork.
+## Start in 3 easy steps (no coding needed)
+
+1. **Click "Deploy to Cloudflare" above.**
+   Cloudflare sets up your private drive for you in about a minute. *(Tip: make sure R2 storage is turned on once in your Cloudflare dashboard — it includes 10 GB free.)*
+2. **Open your new link and click "Create my drive."**
+   Give your team and your first folder a name, then click **Save recovery card** so you never lose your key.
+3. **Drop in a file — or click "Connect AI."**
+   Drag files straight into your browser, pin your drive to Mac Finder or Windows File Explorer, or hook up your favorite AI tool in one click.
 
 ---
 
-## What OpenDrive Can Do
+## What you can do with OpenDrive
 
-### For AI Agents (Active Agent Workspace)
-- **Semantic & Hybrid Search (`POST /files/semantic-search`, MCP `semantic_search`)**: Ask natural-language questions like *"where is our refund policy?"* or *"find experiments about latency"*. Automatically chunks & indexes text on write using built-in hybrid BM25 (works everywhere on Free tier) and automatically upgrades to **Cloudflare Workers AI + Vectorize** RRF fusion when bound.
-- **Automatic PDF / Office / Image-to-Markdown (`?view=markdown`)**: Drop PDFs, `.docx`, `.xlsx`, `.pptx`, CSVs, HTML, or screenshots into Finder/Explorer — OpenDrive caches a clean Markdown view (via Workers AI `toMarkdown` when bound, with built-in fallback extractors) so agents can read, search, and cite them instantly.
-- **Drive-Level Snapshots & 1-Click Rollback**: Record a point-in-time snapshot of an entire drive with **zero extra R2 storage** before letting an autonomous agent loose. If anything goes sideways, roll the whole drive back in one click.
-- **Advisory File Leases & Live Presence**: Short-lived leases inside the `DriveCoordinator` Durable Object (`lease(path, ttl, intent)`) let multi-agent swarms coordinate without thrashing while humans see live *"Claude Code is editing spec.md"* presence pills in the Web Console.
-- **Folder Webhooks & Agent Triggers**: Fire HMAC-SHA256 signed webhooks (`X-OpenDrive-Signature`) whenever files change matching a glob like `inbox/**` or `drafts/*.md`.
-- **Zero-Install Cloud MCP (`POST /mcp` & `GET /mcp`)**: Works straight over HTTPS with **Claude Code**, **Grok Build** (native 1-click deeplink + `grok mcp add`), **OpenAI Codex**, **Antigravity**, **Hermes Agent**, **OpenClaw**, **OpenCode**, **OpenWork**, any standard MCP client, and a zero-dependency sync/async Python SDK.
+### Work side by side with your AI tools
+Connect **Claude Code**, **Grok Build**, **Hermes**, **OpenClaw**, **OpenCode**, **OpenWork**, **OpenAI Codex**, **Antigravity**, or **Python** in seconds — right from the **Connect AI** page.
+- **No complicated setup:** Click **Mint pass & fill setup** to make a temporary pass that expires on its own (1h, 4h, or 12h), or paste one message so your AI sets itself up for you.
+- **Safe by default:** You can lock an AI to **Read only** or **one folder**, and important instruction files (`CLAUDE.md`, `AGENTS.md`, `.grok/`, etc.) are always protected.
+- **Watch it live:** See which AI is editing a file right now, click **Follow** to jump along with it, or leave `@claude` / `@grok` comments on specific lines.
 
-### For Humans (Trust, Visibility & Zero-Terminal UX)
-- **Visual Diffs & "Review Agent Changes"**: Side-by-side and unified line diffs for any file revision, plus a dedicated feed of recent agent edits with 1-click **View diff** and **Revert**.
-- **Rich In-Browser Previews**: Rendered Markdown (with Mermaid diagram preview), searchable & sortable CSV/JSON tables, inline PDF/image/audio/video streaming, plus an **AI Markdown View** tab.
-- **Recently Deleted (1-Hour Restore Window)**: Every soft-deleted file stays restorable for 1 hour before automatic Durable Object alarm cleanup (never touching blobs pinned by a drive snapshot).
-- **Expiring Share Links & Upload Dropboxes**: Share a 7-day read-only link (optional password or email-domain lock) or create a **File Request Dropbox** so external contractors can upload into one folder without workspace access.
-- **No-Terminal Mac & Windows Mounting + Tray Companion**: Download a 1-click double-clickable `.command` (macOS Finder) or `.bat` (Windows `O:` File Explorer) launcher right from the app, or run `opendrive tray` for an auto-mounting menu-bar/system-tray companion with an offline write queue that reconciles via 3-way merge on reconnect.
+### Open your drive like a normal folder on Mac or Windows
+Use your cloud files inside Word, Excel, VS Code, or any desktop app:
+- **No terminal required:** Go to **Mount drive** and download a 1-click connector file you just double-click.
+- **Pin it to your sidebar:** Add your drive right next to Desktop and Downloads in Mac Finder or Windows File Explorer.
+- **Doesn't fill up your hard drive:** Files only download when you open them.
 
-### For Organizations & Security
-- **Audit Log Explorer & Export**: Filter every read, write, share, key rotation, and approval by user, AI token, drive, or action — and export to **CSV** or **JSON** in one click.
-- **Per-Drive / Per-Folder ACLs & Approval Gates**: Set folder-level permissions (`deny`, `read`, `read_write`, `admin`) and require human approval before AI agents can land edits in sensitive folders like `policies/`.
-- **Secrets & PII Guardrails on Write**: Scans uploads and edits for leaked AWS, GitHub, OpenAI/Anthropic, Stripe, Slack, OpenDrive, or PEM private keys (`off`, `warn`, or `block` per drive).
-- **Revision Retention & Storage Quotas**: Cap per-drive storage quotas and prune old revisions automatically (while always preserving revisions pinned by snapshots).
-- **KISS Invites, White-Labeling & Zero Trust**: Share 1-click 48-hour invite links in chat with zero DNS setup (or enable optional Cloudflare Email Service), upload your own logo & brand color, and enable Cloudflare Access or Tailscale with live header auto-detection.
+### Never lose your work
+- **Automatic combining:** If you and an AI edit different parts of the same note at the same time, OpenDrive blends both edits cleanly. If you touch the exact same line, it saves a backup copy so nothing disappears.
+- **1-hour Trash:** Accidentally delete a file? Open **Recently deleted** and bring it back in one click.
+- **Whole-drive Snapshots:** Before letting an AI make big edits, click **Create Snapshot**. If you don't like what it changed, one click puts the whole drive back the way it was.
+- **Visual Diffs & Approvals:** See exactly what changed line by line, or turn on **Approval Gates** so an AI has to ask before editing important folders.
 
----
+### Built-in Git folders (Artifacts) for code & projects
+Open the **Artifacts** tab in the left sidebar to turn your drive into real Git repositories:
+- Sync your drive files into a Git commit in **1 click** (no terminal needed).
+- Give each AI its own safe copy (**Fork for Agent**) so it can experiment without touching your main files.
+- Review its changes in **Agent PRs**, run a safety check, leave comments, and click **Merge to Drive** when it looks good.
 
-## Supported File Types, Limits & Cloudflare Costs
-
-### File Types
-- **Store, Download & Stream Anything**: Every file is stored as raw bytes in Cloudflare R2 — code, Markdown, images, PDFs, MP4/WebM videos, audio, ZIPs, Parquet datasets, SQLite databases, and more.
-- **Smart Text & Code Editing**: 35+ text and code formats support in-browser editing, line-range reads, full-text `grep`, hybrid semantic search, and automatic **3-way line merging** on concurrent edits.
-- **Large Files (Up to 5 TiB)**: Files over 12 MB stream automatically in 16 MB chunks via native R2 Multipart Uploads (`/v1/drives/:id/uploads/*`), bypassing Cloudflare Workers' 100 MB request cap.
-
-### Estimated Cloudflare Costs (`$0` Download / Egress)
-| Resource | Free Tier (`$0/mo`) | Workers Paid (`$5/mo` base) |
-| :--- | :--- | :--- |
-| **R2 Storage** | 10 GB/mo, 1M writes, 10M reads, **$0 egress** | Beyond 10 GB free: **$0.015–$0.0185/GB-mo**, **$0 egress** |
-| **D1 Metadata** | 500 MB/DB, 5M row reads/day, 100k writes/day | 10 GB/DB (5 GB incl.), 25B reads/mo |
-| **Durable Objects (SQLite)** | 100k reqs/day, 5 GB storage | 1M reqs + 400k GB-s/mo incl. |
+### Share files & customize your drive
+- **Expiring links & upload dropboxes:** Send a 7-day link (with an optional password) so someone can view a file — or make an upload link so a friend or contractor can drop files into one folder without seeing the rest of your drive.
+- **Invite friends in 1 click:** Share a 48-hour invite link in iMessage, Slack, or Discord (zero email setup required — or turn on automatic invite emails later if you own a domain).
+- **Make it look like yours:** Upload your own logo, rename the app, and pick your favorite color under **Settings → Branding & logo**.
+- **Preview files right in the browser:** Read formatted Markdown, search and sort CSV spreadsheets and JSON tables, view PDFs and photos, and play audio or video without downloading first.
 
 ---
 
-<details>
-<summary><strong>For Developers: Local Development, Go CLI, Tray Companion & Python SDK</strong></summary>
+## How much does it cost?
 
-### 1. Run Locally
-```bash
-cd web && npm install && npm run build
-cd ../worker && npm install && npm run typegen && npm run db:migrate:local
-npm run dev
-```
-Open **http://127.0.0.1:8787** in your browser.
+| Usage | Cost on Cloudflare |
+| :--- | :--- |
+| **Up to 10 GB of files** (most solo users & small teams) | **\$0 / month** |
+| **Downloading & streaming files** (even huge videos) | **\$0 forever** (zero bandwidth fees) |
+| **More than 10 GB** (e.g., 50 GB team drive) | About **\$5–\$6 / month** total |
 
-### 2. Build & Use the Go CLI + Tray Companion
-```bash
-cd cli && go build -o ./bin/opendrive ./cmd/opendrive
+You can upload **any file type** — documents, code, PDFs, photos, audio, videos, ZIPs, and huge datasets up to **5 TB** per file.
 
-# Bootstrap & save credentials
-./bin/opendrive bootstrap --url http://127.0.0.1:8787
+---
 
-# Search semantically, snapshot, lease, and edit
-./bin/opendrive search "refund policy"
-./bin/opendrive snapshot create --name "Before agent refactor"
-./bin/opendrive lease acquire docs/spec.md --intent "Updating pricing" --ttl 120
+## Deep-dive guides (for developers & admins)
 
-# Mount natively (macOS/Linux loopback NFSv3; Windows loopback WebDAV — no kernel drivers)
-./bin/opendrive mount default --at ~/OpenDrive/Shared --open
-# Or start the menu-bar/tray companion with offline write queue & auto-mount on login:
-./bin/opendrive tray --drive default --open
-./bin/opendrive tray install-autostart --drive default
-```
+Want all the technical details, API endpoints, CLI commands, and security controls? Check out the guides in `docs/`:
 
-### 3. Optional Workers AI + Vectorize Bindings
-Uncomment/add `ai` and `vectorize` bindings in `wrangler.jsonc` to automatically upgrade `?view=markdown` to Workers AI `toMarkdown` OCR and semantic search to `@cf/baai/bge-base-en-v1.5` + Vectorize dense fusion. Without them, OpenDrive automatically uses built-in Markdown extractors and D1 BM25 hybrid search.
-
-### 4. Python SDK (Zero Dependencies)
-```python
-from opendrive import OpenDrive
-
-with OpenDrive(base_url="http://127.0.0.1:8787", api_key="od_key_...") as client:
-    files = client.files.glob("docs/**/*.md").files
-    doc = client.files.read(files[0].document_id, start_line=1, line_count=40)
-    print(doc.text)
-```
-
-</details>
+- **[Architecture & Tech Stack](docs/ARCHITECTURE.md)** — How Cloudflare Workers, D1, R2, Durable Objects, Artifacts, and Email Service fit together.
+- **[AI Agents, MCP & Fast Search](docs/AI-AGENTS.md)** — All 33 MCP tools, live MCP Resources, `fff`-style edge search, hybrid semantic search, automatic PDF/Office-to-Markdown, multiplayer presence, and the zero-dependency Python SDK.
+- **[Desktop Mounting, Tray App & CLI](docs/DESKTOP-AND-CLI.md)** — macOS/Linux NFSv3 & Windows WebDAV mounting (no kernel drivers), Menu-Bar/Tray Companion, offline write queue, and Go CLI reference.
+- **[Security, Team Controls & Zero Trust](docs/SECURITY-AND-ADMIN.md)** — Scoped passes, Cloudflare Access, Tailscale, folder ACLs, approval gates, secrets/PII scanning, storage quotas, webhooks, and audit log exports.
+- **[Self-Hosting, Limits & Cost Breakdown](docs/SELF-HOSTING.md)** — Running locally, optional Workers AI & Vectorize bindings, rate/size limits, and full Cloudflare pricing tables.
 
 ## License
 
-MIT
+[MIT](LICENSE)

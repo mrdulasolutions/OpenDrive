@@ -1,0 +1,82 @@
+# Desktop Mounting, Tray Companion & Go CLI
+
+The single-binary Go CLI (`cli/`) provides native local mounting with **zero kernel drivers** (no macFUSE on macOS, no WinFsp on Windows), a menu-bar/system-tray companion with an offline write queue, a local stdio MCP server, and full command-line control.
+
+## Building the Binary
+
+```bash
+cd cli
+# macOS / Linux
+go build -o ./bin/opendrive ./cmd/opendrive
+
+# Windows (amd64)
+GOOS=windows GOARCH=amd64 go build -o ./bin/opendrive.exe ./cmd/opendrive
+```
+
+## Native Local Mounting (No Kernel Drivers)
+
+- **macOS & Linux**: Runs an in-process loopback **NFSv3** server (`127.0.0.1`) backed by a content-addressed `sha256` lazy chunked disk cache (256 KiB chunks, 10 GiB default LRU) and incremental event delta sync.
+- **Windows 10 & 11 (Home & Pro)**: Runs an in-process loopback **WebDAV** server (`golang.org/x/net/webdav`) mounted directly via Windows' built-in WebClient MiniRedirector (`O:\`).
+
+```bash
+# Sign in once (saved to ~/.config/opendrive/config.json)
+opendrive auth login --url https://your-opendrive.workers.dev --key "od_key_..."
+
+# macOS / Linux
+opendrive mount default --at ~/OpenDrive/Shared --open
+opendrive unmount ~/OpenDrive/Shared
+
+# Windows
+opendrive.exe mount default --at O: --open
+# Optional 1-line PowerShell pin to Quick access:
+(New-Object -ComObject Shell.Application).Namespace("O:\").Self.InvokeVerb("pintohome")
+opendrive.exe unmount O:
+```
+
+> **Tip for non-technical users:** Open **Mount drive** in the Web Console to download a pre-filled double-clickable `.command` (macOS) or `.bat` (Windows) launcher.
+
+## Menu-Bar / System-Tray Companion & Offline Write Queue
+
+```bash
+# Start companion status popover (http://127.0.0.1:47890) with background sync & offline write queue
+opendrive tray --drive default --at ~/OpenDrive/Shared --open
+
+# Auto-mount and launch on login (writes macOS LaunchAgent, Windows Startup .bat, or Linux .desktop)
+opendrive tray install-autostart --drive default --at ~/OpenDrive/Shared
+```
+
+Writes made while offline are persisted in `~/.config/opendrive/offline-queue.json` and automatically replayed with their original `expected_revision` on reconnect so the server cleanly 3-way merges changes.
+
+## CLI Command Reference
+
+```bash
+# Files, glob, grep, semantic search, outline & revisions
+opendrive file list
+opendrive file write docs/spec.md --content "# Spec\nLine 2"
+opendrive file write video.mp4 --from ./local-video.mp4   # Auto-streams >12 MB via R2 multipart
+opendrive file read docs/spec.md --view markdown
+opendrive file edit docs/spec.md --old "Line 2" --new "Updated" --expected-revision 1
+opendrive file revisions docs/spec.md
+opendrive glob "docs/**/*.md"
+opendrive grep "OpenDrive" --glob "**/*.md"
+opendrive search "refund policy"
+opendrive orient "pricing"
+opendrive find "netAuth"
+opendrive outline docs/spec.md
+
+# Snapshots, leases & Cloudflare Artifacts
+opendrive snapshot create --name "Before agent run"
+opendrive snapshot list
+opendrive snapshot restore <snapshot-id>
+opendrive lease acquire docs/spec.md --intent "Editing" --ttl 120
+opendrive lease list
+opendrive lease release docs/spec.md
+opendrive artifacts list
+opendrive artifacts create my-repo --drive default
+opendrive artifacts fork my-repo --title "Agent refactor"
+
+# Temporary passes & security lockdown
+opendrive sandbox-token create --drive default --folder drafts --access read_write --ttl 3600
+opendrive key rotate <key-id>
+opendrive security lockdown --drive default
+```

@@ -1,0 +1,74 @@
+# AI Agents, MCP Server, Fast Search & Python SDK
+
+OpenDrive is designed from the ground up to act as shared live working memory for AI coding agents and multi-agent swarms.
+
+## Supported AI Clients (Zero-Install Cloud MCP)
+
+Every MCP-compatible client connects directly over HTTPS to `POST <your-url>/mcp` (with discovery at `GET <your-url>/mcp`), or locally via `opendrive mcp`:
+
+- **Claude Code** (`claude mcp add --transport http opendrive ...`)
+- **Grok Build** (1-click install deeplink, `mcp.json`, or `grok mcp add`)
+- **OpenAI Codex** (`codex mcp add ... --bearer-token-env-var OPENDRIVE_API_KEY` or `~/.codex/config.toml`)
+- **Antigravity** (`mcp_config.json` with `serverUrl`)
+- **Hermes Agent** (`~/.hermes/config.yaml` + `/reload-mcp` or `hermes mcp add`)
+- **OpenClaw** (`openclaw mcp add ... --transport streamable-http` or `mcp.servers` JSON)
+- **OpenCode & OpenWork** (`opencode mcp add` or `opencode.json` with `"type": "remote", "oauth": false`)
+- **Any MCP Client** (VS Code Copilot, Windsurf, Cline, Zed, Claude Desktop)
+
+## MCP Tools (33 Tools) & Live MCP Resources
+
+### Live MCP Resources (`resources/list`, `resources/read`)
+- `opendrive://drive/map` — Live folder tree, hot frecency files, active leases, and presence.
+- `opendrive://drive/agents-guide` — Automatic `AGENTS.md` conventions plus shared Swarm Blackboard entries.
+
+### Speed & `fff`-Style Edge Search Tools (Zero R2 Subrequests)
+- `orient` — 1-shot workspace orientation combining fuzzy file matches, `multi_grep`, hot frecency files, active leases, live presence, blackboard memory, and recent events.
+- `find_files` — Typo-tolerant fuzzy file finder ranked by frecency and dirty status (e.g. `netAuth` → `network-auth.ts`).
+- `multi_grep` — Multi-pattern OR-search over DO SQLite FTS5 + `<64 KB` hot text cache with enclosing section/function context and `max_tokens` budgeting.
+- `outline` — Structural skeleton (Markdown headings, TS/JS/Python/Go symbols with exact line numbers, or CSV/JSON schema + sample rows).
+- `read_batch` — Read up to 20 file/line-range slices in one call with shared `max_tokens` budgeting.
+- `apply_changeset` — Atomic multi-file write/edit/delete transaction (up to 20 operations) with pre-flight permission/secrets validation and fuzzy-resilient anchor edits.
+
+### Core File, Semantic & Markdown Tools
+- `list_drives`, `list_files`, `glob_files`, `grep_files` (with `max_tokens`)
+- `read_file` — Supports line ranges (`start_line`, `line_count`), `max_tokens`, and `view: "markdown"` (automatic PDF, `.docx`, `.xlsx`, `.pptx`, HTML, CSV, and image-to-Markdown via Workers AI `toMarkdown` or built-in fallback extractors)
+- `write_file`, `edit_file`, `delete_file`, `restore_file`, `list_revisions`
+- `semantic_search` — Hybrid BM25 + optional Cloudflare Workers AI (`@cf/baai/bge-base-en-v1.5`) & Vectorize Reciprocal Rank Fusion (RRF)
+
+### Snapshots, Multiplayer & Artifacts Tools
+- `create_snapshot`, `list_snapshots`, `restore_snapshot`
+- `acquire_lease`, `release_lease`, `list_leases`, `update_presence`
+- `list_comments`, `reply_comment`
+- `blackboard_get`, `blackboard_set`
+- `artifact_list_repos`, `artifact_fork`, `artifact_commit`, `artifact_sync_drive`
+- `create_sandbox_token`
+
+## Zero-Dependency Python SDK (Sync & Async)
+
+Install or add `sdk/python` to `PYTHONPATH` (pure Python stdlib, zero third-party runtime dependencies):
+
+```python
+from opendrive import OpenDrive
+
+with OpenDrive(base_url="https://your-opendrive.workers.dev", api_key="od_key_...") as client:
+    # 1-shot orientation
+    info = client.files.orient(query="refund", symbols=["SLA", "pricing"])
+
+    # Fuzzy find, outline, semantic search & PDF/CSV Markdown view
+    hits = client.files.find_files("rfndPol")
+    sem = client.files.semantic_search("where is our refund policy?")
+    md = client.files.read_markdown("reports/q4.pdf")
+
+    # Drive snapshot before autonomous edits
+    snap = client.snapshots.create("Before refactor")
+
+    # Advisory lease + shared blackboard
+    client.leases.acquire("docs/spec.md", intent="Updating SLA", ttl_seconds=120)
+    client.blackboard.set("pricing_decision", {"tier": "pro"}, category="decision")
+
+    # Cloudflare Artifacts fork & Agent PR
+    fork = client.artifacts.fork("main-repo", title="Refactor pricing module")
+    client.artifacts.run_sandbox_check(fork.proposal.id)
+```
+
+Every resource (`files`, `drives`, `sandbox_tokens`, `snapshots`, `leases`, `artifacts`, `blackboard`, `comments`, `shares`, `audit`) is also available asynchronously via `AsyncOpenDrive`.

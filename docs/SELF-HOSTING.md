@@ -1,0 +1,84 @@
+# Self-Hosting, Local Development, Limits & Costs
+
+## 1. One-Click Deploy to Cloudflare (Recommended)
+
+Click **Deploy to Cloudflare** in the root [README.md](../README.md).
+- Cloudflare provisions **D1**, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
+- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0005`) if they don't exist yet — zero CLI commands required.
+- **Prerequisites**:
+  1. Enable **R2** once in the Cloudflare Dashboard (includes 10 GB free/month with \$0 egress).
+  2. If your account does not yet have Cloudflare Artifacts enabled, remove the 6-line `"artifacts"` block from root `wrangler.jsonc` in your fork — all other features run normally.
+  3. Optional automatic invite emails: turn on **Email → Email Sending** for your domain in the Cloudflare Dashboard (or share 1-click invite links in chat with zero email setup).
+
+## 2. Local Development
+
+```bash
+# 1. Install & build the Web Console
+cd web && npm install && npm run build
+
+# 2. Install Worker dependencies, generate types, apply local D1 migrations & start dev server
+cd ../worker && npm install && npm run typegen && npm run db:migrate:local
+npm run dev
+```
+
+Open **http://127.0.0.1:8787** in your browser. Local development runs the full Cloudflare stack locally (D1, R2, SQLite Durable Objects, Email stub, and local Artifacts simulator via `remote: false`).
+
+## 3. Manual Production Deploy
+
+```bash
+npm run deploy
+```
+
+Runs `npm run build && npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`.
+
+## 4. Optional Workers AI & Vectorize Upgrades
+
+OpenDrive works out of the box on Cloudflare's Free plan using built-in Markdown extractors and D1 BM25 + DO FTS5 hybrid search. To upgrade to GPU-powered OCR/PDF extraction (`toMarkdown`) and dense vector retrieval (`@cf/baai/bge-base-en-v1.5` + Vectorize RRF), add these optional bindings to `wrangler.jsonc`:
+
+```jsonc
+"ai": { "binding": "AI" },
+"vectorize": [{ "binding": "VECTORIZE", "index_name": "opendrive-search" }]
+```
+
+## 5. Supported File Types & Limits
+
+- **Store, Download & Stream Anything**: Any binary or text format stored as raw bytes in R2.
+- **Smart Text & Code Editing**: 35+ text/code formats support in-browser editing, line-range reads, outline skeletons, `fff` edge search, and automatic 3-way line merge.
+- **Limits & Safeguards**:
+
+| Limit | Default Value | Notes |
+| :--- | :--- | :--- |
+| **Max single file size** | **Up to 5 TiB** (R2 max) | Files > 12 MB stream automatically in 16 MB chunks via R2 Multipart Uploads (`/v1/drives/:id/uploads/*`). |
+| **Max file count** | **100k+ (Free) / Millions (Paid)** | Bounded only by D1 metadata size (500 MB Free / 10 GB Paid). |
+| **In-Worker Git sync limit** | **5 MB per file** | Larger files automatically commit as `*.r2-pointer.json` hybrid stubs. |
+| **Inline grep file size** | **2 MB per text file** | Configurable via `MAX_INLINE_GREP_BYTES`. |
+| **Trash restore window** | **1 hour (3600s)** | Configurable via `RESTORE_WINDOW_SECONDS`. |
+| **Bulk delete safeguard** | **10+ files** | Configurable via `BULK_DELETE_SAFEGUARD_THRESHOLD`. |
+| **White-label logo upload** | **2 MB** | PNG, JPEG, WebP, or sanitized SVG. |
+
+## 6. Estimated Cloudflare Costs (`$0` Egress)
+
+| Resource | Free Tier (`$0/mo`) | Workers Paid (`$5/mo` base) |
+| :--- | :--- | :--- |
+| **R2 Storage** | 10 GB/mo, 1M writes, 10M reads, **\$0 egress** | Beyond 10 GB: **\$0.015–\$0.0185/GB-mo**, **\$0 egress** |
+| **D1 Metadata** | 500 MB/DB, 5M reads/day, 100k writes/day | 10 GB/DB (5 GB incl., then \$0.75/GB-mo) |
+| **Durable Objects (SQLite)** | 100k reqs/day, 5 GB storage | 1M reqs + 400k GB-s/mo incl. |
+
+## 7. Running Tests & Live E2E Smoke Suite
+
+```bash
+# Worker unit tests & typecheck
+cd worker && npm run typecheck && npm test
+
+# Web Console build
+cd web && npm run build
+
+# Go CLI vet & race tests
+cd cli && go vet ./... && go test -race ./...
+
+# Python SDK unit tests
+PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+
+# Live end-to-end smoke test against http://127.0.0.1:8787
+OPENDRIVE_API_KEY="od_key_..." node scripts/e2e-smoke.mjs
+```
