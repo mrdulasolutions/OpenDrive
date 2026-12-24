@@ -1,0 +1,141 @@
+import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { authenticateRequest } from "./auth";
+import { DriveCoordinator } from "./drive-do";
+import { registerMcpEndpoint } from "./mcp";
+import { authenticateZeroTrust } from "./network-auth";
+import { authedAdminRoutes, publicAdminRoutes } from "./routes/admin";
+import { artifactRoutes } from "./routes/artifacts";
+import { authedBrandingRoutes, publicBrandingRoutes } from "./routes/branding";
+import { driveRoutes } from "./routes/drives";
+import { featureRoutes } from "./routes/features";
+import { fileRoutes } from "./routes/files";
+import type { AppBindings, AppVariables } from "./routes/helpers";
+import { memberRoutes, publicInviteRoutes } from "./routes/members";
+import { networkRoutes } from "./routes/network";
+import { authedShareRoutes, publicShareRoutes } from "./routes/shares";
+import { speedRoutes } from "./routes/speed";
+import { tokenRoutes } from "./routes/tokens";
+import { uploadRoutes } from "./routes/uploads";
+
+export { DriveCoordinator };
+
+const app = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
+
+app.use(
+  "*",
+  cors({
+    origin: "*",
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowHeaders: [
+      "Authorization",
+      "Content-Type",
+      "X-API-Key",
+      "X-Expected-Revision",
+      "X-OpenDrive-Path",
+      "Range",
+      "Cf-Access-Jwt-Assertion",
+      "CF-Access-Client-Id",
+      "CF-Access-Client-Secret",
+      "X-OpenDrive-Proxy-Secret",
+      "X-Share-Password",
+    ],
+    exposeHeaders: ["Content-Range", "Accept-Ranges", "ETag", "X-OpenDrive-Revision", "X-OpenDrive-Document-Id"],
+  })
+);
+
+// Security headers & structured JSON request logging middleware
+app.use("*", async (c, next) => {
+  const start = Date.now();
+  const requestId = crypto.randomUUID().slice(0, 12);
+  c.set("requestId", requestId);
+  await next();
+  c.res.headers.set("X-Content-Type-Options", "nosniff");
+  c.res.headers.set("Referrer-Policy", "no-referrer");
+  c.res.headers.set("X-Frame-Options", "DENY");
+  const durationMs = Date.now() - start;
+  console.log(
+    JSON.stringify({
+      request_id: requestId,
+      method: c.req.method,
+      path: c.req.path,
+      status: c.res.status,
+      duration_ms: durationMs,
+    })
+  );
+});
+
+app.onError((err, c) => {
+  if (err instanceof SyntaxError && err.message.toLowerCase().includes("json")) {
+    return c.json({ error: "bad_request", message: "Invalid JSON request body." }, 400);
+  }
+  console.error(
+    JSON.stringify({
+      request_id: c.get("requestId"),
+      message: "unhandled error",
+      error: err instanceof Error ? err.message : String(err),
+    })
+  );
+  return c.json(
+    {
+      error: "internal_error",
+      message: err instanceof Error ? err.message : "Internal Server Error",
+    },
+    500
+  );
+});
+
+// Public health, branding, one-time invite accept, share links, & bootstrap routes
+app.get("/health", (c) => c.json({ ok: true, service: "opendrive" }));
+app.route("/s", publicShareRoutes);
+app.route("/v1", publicAdminRoutes);
+app.route("/v1", publicBrandingRoutes);
+app.route("/v1", publicInviteRoutes);
+
+// Remote Streamable HTTP MCP endpoint
+registerMcpEndpoint(app);
+
+// Authentication guard for all other /v1/* routes (API key, sandbox token, Cloudflare Access, or Tailscale)
+app.use("/v1/*", async (c, next) => {
+  const auth =
+    (await authenticateRequest(c.req.raw, c.env.DB)) ||
+    (await authenticateZeroTrust(c.req.raw, c.env.DB));
+  if (!auth) {
+    return c.json(
+      {
+        error: "unauthorized",
+        message: "Provide a valid Authorization: Bearer <token>, Cloudflare Access JWT, or Tailscale identity.",
+      },
+      401
+    );
+  }
+  c.set("auth", auth);
+  await next();
+});
+
+app.route("/v1", authedAdminRoutes);
+app.route("/v1", authedBrandingRoutes);
+app.route("/v1", featureRoutes);
+app.route("/v1", authedShareRoutes);
+app.route("/v1", memberRoutes);
+app.route("/v1", networkRoutes);
+app.route("/v1", tokenRoutes);
+app.route("/v1/artifacts", artifactRoutes);
+app.route("/v1/drives", driveRoutes);
+app.route("/v1/drives/:driveId", speedRoutes);
+app.route("/v1/drives/:driveId/files", fileRoutes);
+app.route("/v1/drives/:driveId/uploads", uploadRoutes);
+
+// Fallback: serve React Web Console via Workers Static Assets
+app.all("*", async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.json({ service: "opendrive", docs: "/v1/status" }, 404);
+});
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    return app.fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

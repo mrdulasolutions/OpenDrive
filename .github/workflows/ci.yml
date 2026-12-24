@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  worker:
+    name: Worker (Typecheck & Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  web:
+    name: Web App (Typecheck & Vite Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  cli:
+    name: Go CLI (Vet, Race Tests & Cross-Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: cli/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Build macOS (arm64 & amd64)
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -o bin/opendrive-darwin-arm64 ./cmd/opendrive
+          GOOS=darwin GOARCH=amd64 go build -o bin/opendrive-darwin-amd64 ./cmd/opendrive
+      - name: Build Linux (amd64 & arm64)
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o bin/opendrive-linux-amd64 ./cmd/opendrive
+          GOOS=linux GOARCH=arm64 go build -o bin/opendrive-linux-arm64 ./cmd/opendrive
+      - name: Build Windows (amd64)
+        run: GOOS=windows GOARCH=amd64 go build -o bin/opendrive-windows-amd64.exe ./cmd/opendrive
+
+  python-sdk:
+    name: Python SDK (Unit Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m unittest discover -s sdk/python/tests -v

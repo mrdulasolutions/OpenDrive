@@ -1,0 +1,15 @@
+{
+  "name": "opendrive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source, agent-native shared cloud filesystem on Cloudflare Workers (D1 + R2 + Durable Objects + Email Service)",
+  "scripts": {
+    "build": "npm --prefix web install && npm --prefix web run build && npm --prefix worker install",
+    "deploy": "npx wrangler d1 migrations apply opendrive-db --remote && npx wrangler deploy",
+    "dev": "npm --prefix worker run dev",
+    "test": "npm --prefix worker test"
+  },
+  "devDependencies": {
+    "wrangler": "^4.158.0"
+  }
+}
