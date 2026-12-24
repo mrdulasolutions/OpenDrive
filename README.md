@@ -9,7 +9,8 @@
 2. Open your new OpenDrive web link and click **Create my drive**.
 3. Save your **Recovery Card**, drag in a file, or click **Connect AI** to hook up **Claude Code, Grok Build, Hermes, OpenClaw, OpenCode, OpenWork, OpenAI Codex, or Antigravity** in one click!
 
-> Cloudflare automatically creates your database (D1), file storage (R2), Git-native storage (Artifacts), live sync engine (Durable Object), and email binding during deploy.
+> **Zero-CLI setup:** Cloudflare provisions your database (D1), file storage (R2), Git-native storage (Artifacts), live sync engine (Durable Object), and email binding automatically — and OpenDrive self-initializes all D1 tables on the very first visit!
+> **Before clicking Deploy:** Make sure **R2** is enabled once in your Cloudflare Dashboard (free 10 GB/mo). If your Cloudflare account does not have the Artifacts beta enabled yet, remove the 6-line `"artifacts"` block from `wrangler.jsonc` in your fork.
 
 ---
 

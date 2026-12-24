@@ -17,6 +17,7 @@ import { authedShareRoutes, publicShareRoutes } from "./routes/shares";
 import { speedRoutes } from "./routes/speed";
 import { tokenRoutes } from "./routes/tokens";
 import { uploadRoutes } from "./routes/uploads";
+import { ensureSchema } from "./schema-init";
 
 export { DriveCoordinator };
 
@@ -87,6 +88,21 @@ app.onError((err, c) => {
 
 // Public health, branding, one-time invite accept, share links, & bootstrap routes
 app.get("/health", (c) => c.json({ ok: true, service: "opendrive" }));
+
+// Zero-config D1 schema auto-initialization for 1-click Deploy to Cloudflare
+app.use("/v1/*", async (c, next) => {
+  await ensureSchema(c.env.DB);
+  await next();
+});
+app.use("/s/*", async (c, next) => {
+  await ensureSchema(c.env.DB);
+  await next();
+});
+app.use("/mcp", async (c, next) => {
+  await ensureSchema(c.env.DB);
+  await next();
+});
+
 app.route("/s", publicShareRoutes);
 app.route("/v1", publicAdminRoutes);
 app.route("/v1", publicBrandingRoutes);

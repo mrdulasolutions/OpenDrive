@@ -5,7 +5,7 @@
   "description": "Open-source, agent-native shared cloud filesystem on Cloudflare Workers (D1 + R2 + Durable Objects + Email Service)",
   "scripts": {
     "build": "npm --prefix web install && npm --prefix web run build && npm --prefix worker install",
-    "deploy": "npx wrangler d1 migrations apply opendrive-db --remote && npx wrangler deploy",
+    "deploy": "npm run build && npx wrangler d1 migrations apply DB --remote && npx wrangler deploy",
     "dev": "npm --prefix worker run dev",
     "test": "npm --prefix worker test"
   },

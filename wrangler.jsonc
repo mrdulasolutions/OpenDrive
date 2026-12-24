@@ -4,9 +4,6 @@
   "main": "worker/src/index.ts",
   "compatibility_date": "2026-11-11",
   "compatibility_flags": ["nodejs_compat"],
-  "build": {
-    "command": "npm run build"
-  },
   "observability": {
     "enabled": true,
     "logs": {
@@ -39,7 +36,7 @@
   "artifacts": [
     {
       "binding": "ARTIFACTS",
-      "namespace": "opendrive"
+      "namespace": "default"
     }
   ],
   "durable_objects": {
