@@ -53,6 +53,8 @@ jobs:
           cache-dependency-path: cli/go.sum
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Check the public CLI install path against this checkout
+        run: go install -mod=readonly github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive
       - name: Build macOS (arm64 & amd64)
         run: |
           GOOS=darwin GOARCH=arm64 go build -o bin/opendrive-darwin-arm64 ./cmd/opendrive

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"github.com/opendrive-oss/opendrive/cli/internal/loopguard"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/loopguard"
 	"net"
 	"net/http"
 	"os"
@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/opendrive-oss/opendrive/cli/internal/client"
-	"github.com/opendrive-oss/opendrive/cli/internal/config"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/client"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/config"
 )
 
 const DefaultCompanionPort = 47890

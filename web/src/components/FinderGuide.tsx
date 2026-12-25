@@ -42,12 +42,15 @@ export function FinderGuide({ drives, activeDrive, origin, apiKey }: FinderGuide
   const unixPath = `~/OpenDrive/${driveName.replace(/\s+/g, "-")}`;
 
   const safeKey = apiKey || "<YOUR_WORKSPACE_KEY>";
-  // Single combined commands (sign in + mount in one paste so it never fails on "not logged in")
-  const macInstallCmd = `go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest`;
+  const goInstall = "go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest";
+  // Prefer the fresh binary even if an older copy appears first on PATH.
+  const installCmd = os === "windows"
+    ? goInstall
+    : goInstall + ' && gobin="$(go env GOBIN)" && export PATH="${gobin:-$(go env GOPATH)/bin}:$PATH"';
+
   const macCombinedCmd = `opendrive auth login --url "${origin}" --key "${safeKey}" && opendrive mount ${driveSlug} --at ${unixPath}${readOnly ? " --read-only" : ""} --open`;
   const macUnmountCmd = `opendrive unmount ${unixPath}`;
 
-  const winInstallCmd = `go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest`;
   const winCombinedCmd = `opendrive.exe auth login --url "${origin}" --key "${safeKey}" ; opendrive.exe mount ${driveSlug} --at ${driveLetter}${readOnly ? " --read-only" : ""} --open`;
   const winUnmountCmd = `opendrive.exe unmount ${driveLetter}`;
   const winPinCmd = `(New-Object -ComObject Shell.Application).Namespace("${driveLetter}\\").Self.InvokeVerb("pintohome")`;
@@ -343,13 +346,14 @@ export function FinderGuide({ drives, activeDrive, origin, apiKey }: FinderGuide
             </p>
 
             <div className="sub-command-box">
-              <div className="command-label">First time only — install the OpenDrive helper:</div>
+              <div className="command-label">Install or update the OpenDrive helper with Go 1.22 or later</div>
               <div className="command-bar">
-                <code>{os === "windows" ? winInstallCmd : macInstallCmd}</code>
-                <CopyButton text={os === "windows" ? winInstallCmd : macInstallCmd} />
+                <code>{installCmd}</code>
+                <CopyButton text={installCmd} />
               </div>
               <p className="helper-text" style={{ marginTop: "0.35rem" }}>
-                Already built from this repo? Add <code>cli/bin</code> to your <code>PATH</code> or run <code>./cli/bin/opendrive</code> directly.
+                {os !== "windows" && "This puts Go’s binary directory first for this terminal session. "}
+                Run the connect command in the same terminal and keep it open while using the drive.
               </p>
             </div>
 

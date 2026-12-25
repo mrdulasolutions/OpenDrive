@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/opendrive-oss/opendrive/cli/internal/client"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/client"
 )
 
 func TestFinderMultiChunkDocxCopyAndAppleDouble(t *testing.T) {

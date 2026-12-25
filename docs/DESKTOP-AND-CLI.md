@@ -2,6 +2,22 @@
 
 The single-binary Go CLI (`cli/`) provides native local mounting with **zero kernel drivers** (no macFUSE on macOS, no WinFsp on Windows), a menu-bar/system-tray companion with an offline write queue, a local stdio MCP server, and full command-line control.
 
+## Install or update the CLI
+
+With Go 1.22 or later, run this from any directory.
+
+```sh
+go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest
+```
+
+On macOS or Linux, use `command -v opendrive` to check which copy your shell runs. If it finds an older build or no command, put Go's binary directory first on your `PATH` for this terminal session.
+
+```sh
+gobin="$(go env GOBIN)"
+export PATH="${gobin:-$(go env GOPATH)/bin}:$PATH"
+opendrive --help
+```
+
 ## Building the Binary
 
 ```bash
@@ -22,8 +38,9 @@ GOOS=windows GOARCH=amd64 go build -o ./bin/opendrive.exe ./cmd/opendrive
 # Sign in once (saved to ~/.config/opendrive/config.json)
 opendrive auth login --url https://your-opendrive.workers.dev --key "od_key_..."
 
-# macOS / Linux
+# macOS / Linux (keep this terminal open while using the drive)
 opendrive mount default --at ~/OpenDrive/Shared --open
+# To disconnect, press Ctrl+C or run this in a second terminal
 opendrive unmount ~/OpenDrive/Shared
 
 # Windows

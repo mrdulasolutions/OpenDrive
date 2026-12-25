@@ -1,4 +1,4 @@
-module github.com/opendrive-oss/opendrive/cli
+module github.com/mrdulasolutions/OpenDrive/cli
 
 go 1.22
 

@@ -17,8 +17,8 @@ import (
 	nfs "github.com/willscott/go-nfs"
 	nfshelper "github.com/willscott/go-nfs/helpers"
 
-	"github.com/opendrive-oss/opendrive/cli/internal/client"
-	"github.com/opendrive-oss/opendrive/cli/internal/config"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/client"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/config"
 )
 
 type Options struct {

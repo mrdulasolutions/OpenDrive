@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/opendrive-oss/opendrive/cli/internal/client"
+	"github.com/mrdulasolutions/OpenDrive/cli/internal/client"
 )
 
 func TestServeStdioInitializeAndToolsList(t *testing.T) {
