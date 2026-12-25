@@ -306,6 +306,19 @@ function runInBackground(c: AppContext, promise: Promise<unknown>): void {
 // ---------------------------------------------------------------------------
 // GET /v1/artifacts/repos — List repos merged with D1 artifact_links
 // ---------------------------------------------------------------------------
+/**
+ * Cloudflare Artifacts repo names are global to the binding, which every
+ * workspace on a deployment shares. A repo belongs to the workspace whose
+ * artifact_links row names it; all per-repo routes must check this.
+ */
+export async function repoOwnedByWorkspace(db: D1Database, workspaceId: string, repoName: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 AS owned FROM artifact_links WHERE repo_name = ? AND workspace_id = ?")
+    .bind(repoName, workspaceId)
+    .first<{ owned: number }>();
+  return Boolean(row);
+}
+
 artifactRoutes.get("/repos", async (c) => {
   const artifacts = ensureArtifactsBinding(c);
   if (!artifacts) {
@@ -331,7 +344,9 @@ artifactRoutes.get("/repos", async (c) => {
       linkByRepo.set(link.repo_name, link);
     }
 
-    const repos = listRes.repos.map((r) => {
+    // The Artifacts namespace is shared by every workspace on this deployment;
+    // only show repos linked to the caller's workspace.
+    const repos = listRes.repos.filter((r) => linkByRepo.has(r.name)).map((r) => {
       const link = linkByRepo.get(r.name) ?? null;
       return {
         ...r,
@@ -429,7 +444,8 @@ artifactRoutes.post("/repos/import", async (c) => {
        VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
        ON CONFLICT(repo_name) DO UPDATE SET
          drive_id = excluded.drive_id,
-         description = excluded.description`
+         description = excluded.description
+       WHERE artifact_links.workspace_id = excluded.workspace_id`
     )
       .bind(
         `art_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
@@ -522,7 +538,8 @@ artifactRoutes.post("/repos", async (c) => {
        VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
        ON CONFLICT(repo_name) DO UPDATE SET
          drive_id = excluded.drive_id,
-         description = excluded.description`
+         description = excluded.description
+       WHERE artifact_links.workspace_id = excluded.workspace_id`
     )
       .bind(
         `art_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
@@ -576,6 +593,9 @@ artifactRoutes.get("/repos/:name", async (c) => {
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
   }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
+  }
 
   try {
     const data = await withRepo(artifacts, repoName, async (repo) => {
@@ -625,6 +645,9 @@ artifactRoutes.get("/repos/:name/tree", async (c) => {
   const repoName = validateRepoName(c.req.param("name") || "");
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
+  }
+  if (!(await repoOwnedByWorkspace(c.env.DB, c.get("auth").workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
   }
 
   const ref = (c.req.query("ref") || "HEAD").trim();
@@ -677,6 +700,9 @@ artifactRoutes.get("/repos/:name/file", async (c) => {
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
   }
+  if (!(await repoOwnedByWorkspace(c.env.DB, c.get("auth").workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
+  }
 
   const ref = (c.req.query("ref") || "HEAD").trim();
   const path = (c.req.query("path") || "").replace(/^\/+/, "").trim();
@@ -727,6 +753,9 @@ artifactRoutes.post("/repos/:name/tokens", async (c) => {
   const repoName = validateRepoName(c.req.param("name") || "");
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
+  }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
   }
 
   const body = await c.req.json<{ scope?: "read" | "write"; ttl_seconds?: number }>().catch(() => ({} as { scope?: "read" | "write"; ttl_seconds?: number }));
@@ -779,6 +808,9 @@ artifactRoutes.delete("/repos/:name/tokens/:tokenId", async (c) => {
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
   }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
+  }
   const tokenId = (c.req.param("tokenId") || "").trim();
   if (!tokenId) {
     return c.json({ error: "INVALID_INPUT", message: "tokenId is required." }, 400);
@@ -816,6 +848,9 @@ artifactRoutes.post("/repos/:name/fork", async (c) => {
   const sourceName = validateRepoName(c.req.param("name") || "");
   if (!sourceName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid source repository name." }, 400);
+  }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, sourceName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
   }
 
   const body = await c.req
@@ -857,6 +892,14 @@ artifactRoutes.post("/repos/:name/fork", async (c) => {
       .first<{ drive_id: string | null }>();
     resolvedDriveId = parentLink?.drive_id ?? null;
   }
+  if (
+    auth.tokenType === "sandbox_token" &&
+    auth.scopedDriveId &&
+    resolvedDriveId &&
+    resolvedDriveId !== auth.scopedDriveId
+  ) {
+    return c.json({ error: "scope_denied", message: "Sandbox token is not scoped to this drive." }, 403);
+  }
 
   try {
     const forkResult = await withRepo(artifacts, sourceName, (repo) =>
@@ -897,7 +940,8 @@ artifactRoutes.post("/repos/:name/fork", async (c) => {
          ON CONFLICT(repo_name) DO UPDATE SET
            parent_repo_name = excluded.parent_repo_name,
            drive_id = excluded.drive_id,
-           description = excluded.description`
+           description = excluded.description
+         WHERE artifact_links.workspace_id = excluded.workspace_id`
       ).bind(
         `art_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
         auth.workspaceId,
@@ -980,6 +1024,9 @@ artifactRoutes.post("/repos/:name/sync-drive", async (c) => {
   const repoName = validateRepoName(c.req.param("name") || "");
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
+  }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
   }
 
   const body = await c.req
@@ -1197,6 +1244,9 @@ artifactRoutes.post("/repos/:name/commit", async (c) => {
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
   }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
+  }
 
   const body = await c.req
     .json<{
@@ -1319,6 +1369,9 @@ artifactRoutes.delete("/repos/:name", async (c) => {
   const repoName = validateRepoName(c.req.param("name") || "");
   if (!repoName) {
     return c.json({ error: "INVALID_REPO_NAME", message: "Invalid repository name." }, 400);
+  }
+  if (!(await repoOwnedByWorkspace(c.env.DB, auth.workspaceId, repoName))) {
+    return c.json({ error: "not_found", message: "Repository not found." }, 404);
   }
 
   try {
@@ -1547,6 +1600,15 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
   const auth = c.get("auth");
   if (!canWrite(auth)) {
     return c.json({ error: "read_only", message: "Token does not have write permissions." }, 403);
+  }
+  // Merging writes the fork's whole tree into the drive, bypassing folder
+  // scope, protected agent files, ACLs and locks. Agents (sandbox tokens)
+  // may open proposals; only a workspace API key may merge them.
+  if (auth.tokenType === "sandbox_token") {
+    return c.json(
+      { error: "forbidden", message: "Sandbox tokens cannot merge proposals; ask a workspace member to review and merge." },
+      403
+    );
   }
 
   const id = c.req.param("id");
