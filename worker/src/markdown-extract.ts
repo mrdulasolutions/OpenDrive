@@ -280,21 +280,60 @@ function csvToMarkdownTable(csvText: string): string {
   return formatMarkdownTable(lines.map(parseRow));
 }
 
-function htmlToMarkdown(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[\s\S]*?<\/style>/gi, "")
-    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, "\n# $1\n")
-    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, "\n## $1\n")
-    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, "\n### $1\n")
-    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, "- $1\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n\n")
-    .replace(/<[^>]+>/g, "")
+/**
+ * Finds every `<tag ...>inner</tag>` block (case-insensitive) and replaces it
+ * with `render(inner)`. Linear time: if no closing tag exists after a given
+ * position, none exists after any later one either, so the scan stops instead
+ * of re-searching to the end for every opening tag (which a lazy regex does).
+ */
+function replaceTagBlocks(src: string, tag: string, render: (inner: string) => string): string {
+  const openRe = new RegExp(`<${tag}(?=[\\s>/])`, "gi");
+  const closeRe = new RegExp(`</${tag}\\s*>`, "gi");
+  let out = "";
+  let cursor = 0;
+  while (true) {
+    openRe.lastIndex = cursor;
+    const open = openRe.exec(src);
+    if (!open) break;
+    const gt = src.indexOf(">", open.index);
+    if (gt < 0) break;
+    closeRe.lastIndex = gt + 1;
+    const close = closeRe.exec(src);
+    if (!close) break;
+    out += src.slice(cursor, open.index) + render(src.slice(gt + 1, close.index));
+    cursor = close.index + close[0].length;
+  }
+  return out + src.slice(cursor);
+}
+
+/** Removes `<...>` tags in linear time (an unterminated `<` keeps the rest as text). */
+function stripTags(src: string): string {
+  let out = "";
+  let cursor = 0;
+  while (true) {
+    const lt = src.indexOf("<", cursor);
+    if (lt < 0) break;
+    const gt = src.indexOf(">", lt + 1);
+    if (gt < 0) break;
+    out += src.slice(cursor, lt);
+    cursor = gt + 1;
+  }
+  return out + src.slice(cursor);
+}
+
+export function htmlToMarkdown(html: string): string {
+  let s = replaceTagBlocks(html, "script", () => "");
+  s = replaceTagBlocks(s, "style", () => "");
+  s = replaceTagBlocks(s, "h1", (inner) => `\n# ${inner}\n`);
+  s = replaceTagBlocks(s, "h2", (inner) => `\n## ${inner}\n`);
+  s = replaceTagBlocks(s, "h3", (inner) => `\n### ${inner}\n`);
+  s = replaceTagBlocks(s, "li", (inner) => `- ${inner}\n`);
+  s = s.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n\n");
+  return stripTags(s)
     .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -776,10 +815,15 @@ function isReadablePdfText(text: string): boolean {
  * Reads a balanced PDF literal string starting at `openParenIdx` (where `src[openParenIdx] === "("`).
  * Returns `{ raw, endIdx }` where `endIdx` is the index immediately after the closing `)`.
  */
-function readPdfLiteral(src: string, openParenIdx: number): { raw: string; endIdx: number } | null {
+function readPdfLiteral(
+  src: string,
+  openParenIdx: number,
+  budget: { left: number }
+): { raw: string; endIdx: number } | null {
   let depth = 1;
   let i = openParenIdx + 1;
   while (i < src.length && depth > 0) {
+    if (--budget.left < 0) return null;
     const ch = src[i];
     if (ch === "\\") {
       i += 2;
@@ -799,12 +843,17 @@ function readPdfLiteral(src: string, openParenIdx: number): { raw: string; endId
 function extractPdfTextOperators(content: string, out: string[], maxItems: number): void {
   let i = 0;
   const len = content.length;
+  // An unbalanced "(" makes readPdfLiteral scan to the end; retrying from each
+  // following "(" would be O(n^2) on crafted input ("((((..."). Well-formed
+  // content scans each literal ~2x, so cap total literal scanning at a small
+  // multiple of the input and stop extracting once it is spent.
+  const budget = { left: len * 8 + 1_000_000 };
 
-  while (i < len && out.length < maxItems) {
+  while (i < len && out.length < maxItems && budget.left > 0) {
     const ch = content[i];
 
     if (ch === "(") {
-      const lit = readPdfLiteral(content, i);
+      const lit = readPdfLiteral(content, i, budget);
       if (!lit) {
         i++;
         continue;
@@ -841,7 +890,7 @@ function extractPdfTextOperators(content: string, out: string[], maxItems: numbe
           break;
         }
         if (c === "(") {
-          const lit = readPdfLiteral(content, j);
+          const lit = readPdfLiteral(content, j, budget);
           if (!lit) break;
           parts.push(decodePdfLiteralString(lit.raw));
           j = lit.endIdx;

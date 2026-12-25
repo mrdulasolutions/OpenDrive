@@ -47,3 +47,39 @@ describe("dropboxCandidatePath", () => {
     expect(dropboxCandidatePath("x/archive.tar.gz", "ab12")).toBe("x/archive.tar (ab12).gz");
   });
 });
+
+describe("markdown extraction stays linear on crafted input", () => {
+  it("handles unbalanced PDF literals and unterminated HTML tags quickly", async () => {
+    const { extractMarkdownView } = await import("../src/markdown-extract");
+    const n = 400_000;
+    const t0 = performance.now();
+    await extractMarkdownView({
+      env: {} as Env, path: "x.pdf", format: "application/pdf", isBinary: true,
+      bytes: new TextEncoder().encode("%PDF-1.4\n" + "(".repeat(n)),
+    });
+    for (const body of ["<script".repeat(n / 7), "<h1>".repeat(n / 4), "<".repeat(n)]) {
+      await extractMarkdownView({
+        env: {} as Env, path: "x.html", format: "text/html", isBinary: false,
+        bytes: new TextEncoder().encode(body),
+      });
+    }
+    // Quadratic versions took ~100s at this size.
+    expect(performance.now() - t0).toBeLessThan(3000);
+  });
+
+  it("still converts ordinary HTML and PDF text", async () => {
+    const { extractMarkdownView } = await import("../src/markdown-extract");
+    const html = await extractMarkdownView({
+      env: {} as Env, path: "a.html", format: "text/html", isBinary: false,
+      bytes: new TextEncoder().encode(
+        "<html><style>p{}</style><script>alert(1)</script><H1 class=x>Title</H1><ul><li>One</li><li>Two</li></ul><p>A &amp;lt; b<br/>c</p></html>"
+      ),
+    });
+    expect(html.markdown).toBe("# Title\n- One\n- Two\nA &lt; b\nc");
+    const pdf = await extractMarkdownView({
+      env: {} as Env, path: "a.pdf", format: "application/pdf", isBinary: true,
+      bytes: new TextEncoder().encode("%PDF-1.4\nBT (Hello world) Tj [(Two) -200 (words)] TJ ET"),
+    });
+    expect(pdf.markdown).toBe("# a.pdf\n\nHello world\nTwo words");
+  });
+});
