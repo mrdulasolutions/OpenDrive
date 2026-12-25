@@ -23,9 +23,11 @@ import {
   LogoPython,
 } from "./BrandLogos";
 import { CopyButton } from "./CopyButton";
+import { aiDurations, WebConnect } from "./WebConnect";
 
 interface ConnectAIProps {
   api: OpenDriveApi;
+  canEdit: boolean;
   drives: Drive[];
   activeDrive: Drive | undefined;
   files: FileEntry[];
@@ -64,11 +66,6 @@ interface LiveTestState {
   error?: string;
 }
 
-const TTL_OPTIONS = [
-  { label: "1h", seconds: 3600 },
-  { label: "4h", seconds: 14400 },
-  { label: "12h", seconds: 43200 },
-];
 
 function toBase64Utf8(str: string): string {
   const bytes = new TextEncoder().encode(str);
@@ -89,8 +86,29 @@ function downloadTextFile(filename: string, content: string, mime = "application
   URL.revokeObjectURL(url);
 }
 
-export function ConnectAI({
+export function ConnectAI(props: ConnectAIProps) {
+  const [web, selectWeb] = useState(true);
+  return (
+    <div className="page-container connect-ai-page">
+      <div className="page-header">
+        <div>
+          <h1>Connect AI</h1>
+          <p className="page-subtitle">Share files with an AI in your browser, editor or terminal.</p>
+        </div>
+        <div className="segmented-mini" role="group" aria-label="Where you use AI">
+          <button type="button" aria-pressed={web} className={web ? "active" : ""} onClick={() => selectWeb(true)}>Web apps</button>
+          <button type="button" aria-pressed={!web} className={web ? "" : "active"} onClick={() => selectWeb(false)}>Developer tools</button>
+        </div>
+      </div>
+      {web ? <WebConnect drives={props.drives} activeDrive={props.activeDrive} canEdit={props.canEdit} manage={props.onOpenKeysSettings} />
+        : <DeveloperConnect {...props} />}
+    </div>
+  );
+}
+
+function DeveloperConnect({
   api,
+  canEdit,
   drives,
   activeDrive,
   files,
@@ -107,7 +125,7 @@ export function ConnectAI({
   const [tool, setTool] = useState<ToolId>("claude");
   const [setupMode, setSetupMode] = useState<SetupMode>("remote");
   const [credMode, setCredMode] = useState<CredMode>("pass");
-  const [accessLevel, setAccessLevel] = useState<"read" | "read_write">("read_write");
+  const [accessLevel, setAccessLevel] = useState<"read" | "read_write">(canEdit ? "read_write" : "read");
   const [ttlSeconds, setTtlSeconds] = useState<number>(14400);
   const [folderPrefix, setFolderPrefix] = useState<string>("");
   const [minting, setMinting] = useState(false);
@@ -195,7 +213,7 @@ export function ConnectAI({
       const passName = `${tool}-${driveSlug}`;
       const res = await api.createSandboxToken({
         drive_id: driveId,
-        folder_prefix: folderPrefix.trim().replace(/^\/+|\/+$/g, ""),
+        folder_prefix: folderPrefix.trim(),
         name: passName,
         access: accessLevel,
         ttl_seconds: ttlSeconds,
@@ -207,7 +225,7 @@ export function ConnectAI({
         `Ready! Minted a ${accessLevel === "read" ? "read-only" : "read & edit"} pass for ${activeMeta.label}.`
       );
     } catch (err) {
-      onNotify("error", err instanceof Error ? err.message : "Could not mint temporary pass.");
+      onNotify("error", err instanceof Error ? err.message : "Could not create a drive pass.");
     } finally {
       setMinting(false);
     }
@@ -218,7 +236,7 @@ export function ConnectAI({
     try {
       await api.revokeSandboxToken(mintedPass.id);
       setMintedPass(null);
-      onNotify("success", "Temporary pass revoked.");
+      onNotify("success", "Drive pass revoked.");
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Could not revoke pass.");
     }
@@ -624,16 +642,9 @@ Please do these 3 quick steps:
       : null;
 
   return (
-    <div className="page-container connect-ai-page">
-      {/* Header + Live Handshake Pill */}
+    <>
       <div className="page-header">
-        <div>
-          <h1>Connect your AI tools</h1>
-          <p className="page-subtitle">
-            Give Claude Code, Grok Build, Hermes, OpenClaw, OpenCode, OpenWork, Codex, or Antigravity safe access to{" "}
-            <strong>{driveName}</strong> in under 30 seconds — zero CLI required.
-          </p>
-        </div>
+        <strong>Developer tools</strong>
         <div className="connect-header-actions">
           {drives.length > 1 && (
             <select
@@ -743,7 +754,17 @@ Please do these 3 quick steps:
               key={t.id}
               type="button"
               className={`tool-card tool-card-rich ${tool === t.id ? "active" : ""}`}
-              onClick={() => setTool(t.id)}
+              aria-pressed={tool === t.id}
+              onClick={() => {
+                if (tool === t.id) return;
+                setMintedPass(null);
+                setCredMode("pass");
+                setRevealKey(false);
+                setLiveTest({ status: "idle" });
+                setTtlSeconds(14400);
+                setTool(t.id);
+              }}
+              disabled={minting}
             >
               <div className="tool-card-top">
                 <div className="tool-card-logo">{t.logo}</div>
@@ -758,14 +779,14 @@ Please do these 3 quick steps:
         </div>
       </section>
 
-      {/* STEP 2: Choose what this AI is allowed to do (Safe Temporary Pass inline!) */}
+      {/* STEP 2: Limit the pass to the permissions the tool needs. */}
       <section className="surface-card connect-safety-card">
         <div className="connect-step-head">
           <div className="connect-step-label">
             <span className="step-num">2</span>
             <div>
               <strong>Choose what {activeMeta.label} can touch</strong>
-              <span className="muted"> Create a safe pass that expires on its own.</span>
+              <span className="muted"> Limit access to one drive or folder.</span>
             </div>
           </div>
 
@@ -789,13 +810,14 @@ Please do these 3 quick steps:
 
         {credMode === "pass" ? (
           <>
-            <div className="pass-builder-grid">
+            <fieldset className="pass-builder-grid ai-pass-options" disabled={minting || !!mintedPass}>
               <div className="pass-field">
                 <label>Permission</label>
                 <div className="pill-choice-row">
                   <button
                     type="button"
                     className={`pill-choice ${accessLevel === "read_write" ? "active" : ""}`}
+                    disabled={!canEdit}
                     onClick={() => setAccessLevel("read_write")}
                   >
                     Read &amp; edit
@@ -811,13 +833,14 @@ Please do these 3 quick steps:
               </div>
 
               <div className="pass-field">
-                <label>Auto-expires in</label>
+                <label>Access duration</label>
                 <div className="pill-choice-row">
-                  {TTL_OPTIONS.map((opt) => (
+                  {aiDurations.map((opt) => (
                     <button
                       key={opt.seconds}
                       type="button"
                       className={`pill-choice ${ttlSeconds === opt.seconds ? "active" : ""}`}
+                      aria-pressed={ttlSeconds === opt.seconds}
                       onClick={() => setTtlSeconds(opt.seconds)}
                     >
                       {opt.label}
@@ -844,7 +867,8 @@ Please do these 3 quick steps:
                   ))}
                 </datalist>
               </div>
-            </div>
+            </fieldset>
+            {ttlSeconds === 0 && <div className="info-note">Access stays on until revoked. Turn it off in Settings → Security &amp; keys.</div>}
 
             <div className="pass-action-bar">
               {mintedPass ? (
@@ -855,12 +879,12 @@ Please do these 3 quick steps:
                     <span className="muted">
                       <code>{mintedPass.prefix}…</code> · {mintedPass.access === "read" ? "Read-only" : "Read & edit"} ·{" "}
                       {mintedPass.folder_prefix ? `Folder: ${mintedPass.folder_prefix}/` : `Drive: ${driveName}`} ·{" "}
-                      <IconClock size={12} /> expires automatically
+                      <IconClock size={12} /> {mintedPass.expires_at ? "Expires " + new Date(mintedPass.expires_at).toLocaleString() : "No time limit"}
                     </span>
                   </div>
                   <div className="minted-pass-btns">
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={handleMintPass} disabled={minting}>
-                      Mint fresh pass
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setMintedPass(null); setLiveTest({status: "idle"}); setTtlSeconds(14400); }}>
+                      Set up another pass
                     </button>
                     <button type="button" className="btn btn-danger-soft btn-sm" onClick={handleRevokeMintedPass}>
                       Revoke
@@ -1223,6 +1247,6 @@ Please do these 3 quick steps:
           ))}
         </div>
       </section>
-    </div>
+    </>
   );
 }

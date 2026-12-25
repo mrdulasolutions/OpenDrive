@@ -2,8 +2,11 @@
 
 OpenDrive includes defense-in-depth security controls designed for teams sharing live files with both humans and autonomous AI agents.
 
-## 1. Scoped Temporary Passes (`od_sbx_...`) & Protected Agent Paths
-- Temporary passes expire automatically (5 minutes to 12 hours), lock to one drive + optional folder prefix, and restrict to `read` or `read_write`.
+## 1. Scoped AI passes (`od_sbx_...`) & Protected Agent Paths
+- A pass covers one drive or folder with `read` or `read_write` access. Timed passes last 5 minutes to 12 hours. The Connect AI screen starts at 4 hours.
+- **No time limit** is opt-in. Sign in with a workspace key or passkey to use it. It stays active after browser sign-out. Turn it off under **Settings → Security & keys**. Revoking or rotating the issuing key also ends new AI passes tied to that key.
+- For the API, send `no_expiry: true` without `ttl_seconds` in `POST /v1/sandbox-tokens`. An unlimited pass returns `expires_at: null` and `ttl_seconds: 0`. Omitting both fields still creates a one-hour pass. Finder and the MCP tool for creating passes still issue timed passes.
+- Web connectors use Cloudflare’s OAuth provider with PKCE. A web app receives short-lived access tokens and can refresh while its pass is active. OpenDrive checks the pass on every web request and refresh. OpenDrive never sends the workspace key to the app.
 - **Protected Agent Instruction Paths**: Sandboxed passes are strictly blocked from modifying agent rules or CI workflows at **any** directory depth:
   - `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider.conf.yml`
   - `.grok/`, `.cursor/`, `.claude/`, `.gemini/`, `.codex/`, `.hermes/`, `.openclaw/`, `.opencode/`, `.github/workflows/`, `.github/copilot-instructions.md`
@@ -12,10 +15,10 @@ A folder pass uses the filtered event journal instead of the full live feed. It 
 
 ## 2. 1-Click Key Rotation & Emergency Lockdown
 - **Rotate any key**: `POST /v1/keys/:id/rotate` revokes the old key and mints a fresh replacement with the same role atomically (and swaps the active browser session if you rotate your own key).
-- **Drive lockdown**: `POST /v1/drives/:id/lockdown` immediately revokes all active temporary passes on a drive.
-- **Workspace emergency lockdown**: `POST /v1/security/lockdown` revokes every API key and temporary pass across the workspace, rotates any Tailscale proxy secret, and issues one brand-new Admin key.
+- **Drive lockdown**: `POST /v1/drives/:id/lockdown` immediately revokes all active passes on a drive.
+- **Workspace emergency lockdown**: `POST /v1/security/lockdown` revokes every API key and drive pass across the workspace, rotates any Tailscale proxy secret, and issues one brand-new Admin key.
 
-Changing a member’s role updates their personal keys and passkeys. New invitations replace old pending links. Membership changes retire temporary passes issued by that member, including Finder passes. Sign in again and reconnect any drives you still need. Separately issued workspace keys have their own lifetime.
+Changing a member’s role updates their personal keys and passkeys. New invitations replace old pending links. Membership changes retire passes issued by that member, including Finder passes. Sign in again and reconnect any drives you still need. Separately issued workspace keys have their own lifetime.
 
 ### Browser access
 

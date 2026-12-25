@@ -50,7 +50,7 @@ export function GettingStartedCard({
       title: "Connect your first AI tool",
       detail: hasConnectedAi
         ? "AI access is configured. Your tools can read and edit safely."
-        : "Link Claude Code, Grok Build, Hermes, OpenClaw, OpenCode, or OpenWork in one click with a safe pass.",
+        : "Connect ChatGPT, Claude, Grok or a coding tool. Choose which files it can use.",
     },
   ];
 

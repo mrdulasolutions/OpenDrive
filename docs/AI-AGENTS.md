@@ -4,9 +4,26 @@ OpenDrive gives your agents a shared drive. An agent on your laptop can write a 
 
 [Try a handoff between two agents](../README.md#try-a-handoff) · [Mount a drive on your computer](DESKTOP-AND-CLI.md)
 
-## Supported AI Clients (Zero-Install Cloud MCP)
+## Web apps
 
-Every MCP-compatible client connects directly over HTTPS to `POST <your-url>/mcp` (with discovery at `GET <your-url>/mcp`), or locally via `opendrive mcp`:
+Open **Connect AI → Web apps** in OpenDrive. Pick your app, a drive and an optional folder. Start with **Read only**. Choose **Read & edit** if the app needs to change or delete files. Pick **1h**, **4h**, **12h** or **No time limit**.
+
+Click **Copy URL**. Add a connector named OpenDrive in your AI app. Paste the server URL there and choose OAuth. The URL ends in `/mcp/web`. It contains no key. Keep your recovery card, keys and passes out of chat.
+
+| Web app | Where to add the URL |
+| --- | --- |
+| [ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) | **Plugins → + → Add custom MCP server**. Create the plugin, install it and select it with **@** in a chat. Older layouts use **Settings → Apps → Create**. |
+| [Claude](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) | **Connectors → Add → Custom → Web**. Choose OAuth and connect. |
+| [Grok](https://docs.grok.com/grok/connectors) | **Connectors → New Connector → Custom**. Add the server and connect. |
+| Other web apps | Look for a custom remote MCP server with Streamable HTTP, OAuth and an HTTPS callback. |
+
+When OpenDrive opens, sign in if needed. Review the site, drive, folder and time limit before you click **Allow access**. If the settings did not carry over from your first tab, choose them here. Ask your AI to list the files you shared. Some plans require an admin to add a connector.
+
+Web apps need a public HTTPS address. They can use the file tools their pass allows. They cannot issue passes, manage the workspace or use the whole drive as a resource. To disconnect, open **Settings → Security & keys** in OpenDrive. Find the site under **AI and sandbox passes** and click **Turn off**. The app may still have copies of files it already read.
+
+## Developer tools
+
+Open **Connect AI → Developer tools**. Clients that accept a bearer token can connect over HTTPS to `POST <your-url>/mcp` (with discovery at `GET <your-url>/mcp`), or locally via `opendrive mcp`:
 
 - **Claude Code** (`claude mcp add --transport http opendrive ...`)
 - **Grok Build** (1-click install deeplink, `mcp.json`, or `grok mcp add`)

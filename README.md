@@ -16,6 +16,7 @@ Ask Claude Code on your Mac to sort a week of bug reports into `bugs.md`. Ask Co
 
 | Where you work | How to use the drive |
 | --- | --- |
+| **In a web chat** | Open **Connect AI → Web apps**. Choose [ChatGPT, Claude, Grok or another app](docs/AI-AGENTS.md#web-apps). Pick the files it can use and approve the connection in OpenDrive. |
 | **On your computer** | Mount OpenDrive on Mac, Windows, or Linux. Open files in your usual apps. A local agent can work in that same folder. |
 | **In the cloud** | Use MCP (Model Context Protocol) to let an agent search, read, and edit files from its own workspace, called a sandbox. It needs no desktop app. |
 | **In a script** | Use the [command line](docs/DESKTOP-AND-CLI.md), [Python](docs/AI-AGENTS.md#zero-dependency-python-sdk-sync--async), or the web API. One job can save results for the next job to read. |
@@ -38,7 +39,7 @@ One agent fixes the title of a report while another adds a section. If both star
 | Follow work as it happens | See live changes in the web app. Open **Activity** to see who saved what. Connected drives pick up changes as they sync. |
 | Read part of a large file | The desktop drive fetches data in chunks as apps read it. An agent can also ask for just a few lines of text. |
 | Find an answer | Search by name or by words inside files. Agents can read text from PDFs, Word files, slides, and spreadsheets. |
-| Set limits for each agent | Give one agent permission to edit a folder and another permission to read it. Set an end time or cancel a pass early. |
+| Set limits for each agent | Give one agent permission to edit a folder and another permission to read it. Choose a time limit or **No time limit**. Turn off access anytime. |
 | Review or undo work | Compare past versions, set rules for edits, or take a snapshot of the drive before a big job. Deleted files stay in the trash for an hour by default. |
 | Work on code | With Cloudflare Artifacts, an agent can work in its own Git copy. Check its changes in **Agent PRs** before you merge them. |
 
@@ -69,7 +70,9 @@ On a shared computer, leave **Keep me signed in** off. Click **Sign out** when y
 
 ### 2. Ask the first agent to write a file
 
-Open **Connect AI** and pick your tool. Choose **Safe pass → Read & edit**. Enter `Launch` under **Limit to one folder**. Click **Mint pass & fill setup** and follow the steps for your tool.
+Open **Connect AI**. Pick **Web apps** for a chat in your browser or **Developer tools** for an editor or terminal. Choose **Read & edit** and enter `Launch` under **Limit to one folder**.
+
+For a web app, copy the server URL into its connector settings. Review the request in OpenDrive and click **Allow access**. For a coding tool, click **Mint pass & fill setup** and follow its steps.
 
 > Write a short invite for our trail map launch on May 9 at 10 a.m. at the visitor center. Save it to `Launch/invite.md` on OpenDrive.
 

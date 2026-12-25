@@ -408,6 +408,12 @@ const SCHEMA_STATEMENTS: string[] = [
     expires_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_browser_ticket_expiry ON browser_tickets(expires_at)`,
+  // 0009: Track the issuing key for scoped passes, including web connectors.
+  `CREATE TABLE IF NOT EXISTS sandbox_issuers (
+    token_id TEXT PRIMARY KEY REFERENCES sandbox_tokens(id) ON DELETE CASCADE,
+    key_id TEXT NOT NULL REFERENCES api_keys(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_pass_issuer ON sandbox_issuers(key_id)`,
 ];
 
 let schemaReadyPromise: Promise<void> | null = null;
@@ -417,11 +423,11 @@ async function runSchemaBootstrap(db: D1Database): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM sqlite_master
-       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets')`
+       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets', 'sandbox_issuers')`
     )
     .first<{ cnt: number }>();
 
-  if (existing && existing.cnt >= 9) {
+  if (existing && existing.cnt >= 10) {
     return;
   }
 

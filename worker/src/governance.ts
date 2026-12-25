@@ -109,6 +109,11 @@ function evaluateRules(
   rules: FolderAclRow[], auth: AuthContext, path: string, required: "read" | "write"
 ): { allowed: true } | { allowed: false; message: string; acl_id: string } {
 
+  // Delegating to an AI must not bypass its owner's folder restrictions.
+  if (auth.issuer) {
+    const owner = evaluateRules(rules, { ...auth, ...auth.issuer, issuer: undefined }, path, required);
+    if (!owner.allowed) return owner;
+  }
   const actorLower = auth.actor.toLowerCase();
   const actorEmail = extractActorEmail(auth.actor);
   const roleLower = auth.role.toLowerCase();

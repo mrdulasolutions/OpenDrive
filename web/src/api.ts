@@ -61,7 +61,7 @@ export interface SandboxTokenEntry {
   prefix: string;
   access: "read" | "read_write";
   ttl_seconds: number;
-  expires_at: string;
+  expires_at: string | null;
   created_by: string;
   created_at: string;
   revoked_at: string | null;
@@ -866,6 +866,15 @@ export class OpenDriveApi {
     return this.request<{ sandbox_tokens: SandboxTokenEntry[] }>("/v1/sandbox-tokens");
   }
 
+  decideWebAccess(body: {
+    handle: string; approve: boolean; drive_id: string; folder_prefix: string;
+    duration: number; access: "read" | "read_write";
+  }) {
+    return this.request<{ redirect: string }>("/oauth/decision", {
+      method: "POST", body: JSON.stringify(body),
+    });
+  }
+
   createSandboxToken(body: {
     drive_id: string;
     folder_prefix: string;
@@ -873,9 +882,10 @@ export class OpenDriveApi {
     access: "read" | "read_write";
     ttl_seconds: number;
   }) {
+    const { ttl_seconds, ...settings } = body;
     return this.request<{ sandbox_token: SandboxTokenEntry }>("/v1/sandbox-tokens", {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify(ttl_seconds === 0 ? { ...settings, no_expiry: true } : body),
     });
   }
 

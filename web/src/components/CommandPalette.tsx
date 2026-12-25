@@ -186,7 +186,7 @@ export function CommandPalette({
       {
         id: "go-agents",
         group: "Navigate",
-        label: "Connect AI tools (Claude, Grok Build, Hermes, OpenClaw, OpenCode)",
+        label: "Connect AI (ChatGPT, Claude, Grok, Codex and more)",
         icon: <IconSparkles size={15} />,
         onSelect: () => {
           onClose();
@@ -242,7 +242,7 @@ export function CommandPalette({
       {
         id: "go-keys",
         group: "Security",
-        label: "Rotate keys, emergency lockdown, & temporary AI passes",
+        label: "Rotate keys, emergency lockdown, & AI passes",
         icon: <IconKey size={15} />,
         onSelect: () => {
           onClose();

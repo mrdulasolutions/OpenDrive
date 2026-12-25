@@ -52,6 +52,53 @@ async function grant(key: string) {
 }
 
 describe("workspace policy", () => {
+  it("requires explicit unlimited access and still honors expiry on timed passes", async () => {
+    const route = "/v1/sandbox-tokens";
+    for (const options of [{ttl_seconds:0},{ttl_seconds:-1},{ttl_seconds:43201},{no_expiry:"true"},
+        {no_expiry:true,ttl_seconds:3600},{folder_prefix:"/"}]) {
+      expect((await req(route,admin,options)).status).toBe(400);
+    }
+    type CreatedPass = { sandbox_token: { id: string; ttl_seconds: number; token: string } };
+    const {sandbox_token: limited} = await (await req(route,admin,{})).json() as CreatedPass;
+    expect(limited.ttl_seconds).toBe(3600);
+    const {sandbox_token: pass} = await (await req(route,admin,{no_expiry:true,folder_prefix:"Work"})).json() as CreatedPass;
+    expect(pass).toMatchObject({access:"read",ttl_seconds:0,expires_at:null});
+    const listed = await (await req(route)).json() as { sandbox_tokens: unknown[] };
+    expect(listed.sandbox_tokens).toContainEqual(expect.objectContaining({id:pass.id,expires_at:null}));
+    expect(JSON.stringify(listed)).not.toContain(pass.token);
+    const clock = vi.spyOn(Date,"now").mockReturnValue(Date.now()+366*86400000);
+    try {
+      expect((await req("/v1/workspace",limited.token)).status).toBe(401);
+      expect((await req("/v1/workspace",pass.token)).status).toBe(200);
+      expect((await req(route,pass.token,{no_expiry:true})).status).toBe(403);
+    } finally { clock.mockRestore(); }
+    expect((await req(route+"/"+pass.id,admin,undefined,"DELETE")).status).toBe(200);
+    expect((await req("/v1/workspace",pass.token)).status).toBe(401);
+  });
+
+  it("ends unlimited passes on key rotation, revocation, member removal and drive lockdown", async () => {
+    const issue = async (key: string) => {
+      const response = await req("/v1/sandbox-tokens",key,{no_expiry:true});
+      return ((await response.json()) as {sandbox_token:{token:string}}).sandbox_token.token;
+    };
+    for (const rotate of [true,false]) {
+      const result = await req("/v1/keys",admin,{name:"web-demo",role:"read"});
+      const {key} = await result.json() as {key:{id:string;secret:string}};
+      const pass = await issue(key.secret);
+      expect((await req("/v1/sandbox-tokens",key.secret,{access:"read_write",no_expiry:true})).status).toBe(403);
+      const path = "/v1/keys/"+key.id;
+      expect((await req(rotate ? path + "/rotate" : path,admin,undefined,rotate ? "POST" : "DELETE")).ok).toBe(true);
+      expect((await req("/v1/workspace",pass)).status).toBe(401);
+    }
+    const user = await invite("web@example.org");
+    const memberPass = await issue(user.key);
+    await req("/v1/members/"+user.id,admin,undefined,"DELETE");
+    expect((await req("/v1/workspace",memberPass)).status).toBe(401);
+    const drivePass = await issue(admin);
+    await req("/v1/drives/drive/lockdown",admin,{});
+    expect((await req("/v1/workspace",drivePass)).status).toBe(401);
+  });
+
   it("keeps role changes in sync across personal keys, invites and temporary passes", async () => {
     const user = await invite("one@example.org");
     const pass = await grant(user.key);
@@ -100,6 +147,9 @@ describe("workspace policy", () => {
     db.exec(`INSERT INTO folder_acls (id,workspace_id,drive_id,folder_prefix,subject_type,subject_value,permission,created_by,created_at)
       VALUES ('acl','ws','drive','Work/HR','email','three@example.org','deny','admin','2026')`);
     expect(await filterReadablePaths(DB,auth!,"drive",paths)).toEqual([paths[0],paths[2]]);
+    const pass = await grant(user.key);
+    const delegated = await req("/v1/drives/drive/events",pass);
+    expect(await delegated.json()).toMatchObject({events:[paths[0]]});
     const response = await req("/v1/drives/drive/events",user.key);
     expect(await response.json()).toMatchObject({events:[paths[0],paths[2]],latest_seq:3});
     db.exec("DELETE FROM folder_acls");

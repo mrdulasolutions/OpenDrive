@@ -99,7 +99,7 @@ export async function authenticateRequest(
   return lookupCredential(db, { hash: await sha256Hex(rawToken) }, rawToken.startsWith("od_sbx_"));
 }
 
-// The ID lookup is only for a ticket already verified and consumed by the server.
+// ID lookup is internal only, after validating a browser ticket or OAuth grant.
 export async function lookupCredential(
   db: D1Database, lookup: { hash: string } | { id: string }, sandbox: boolean
 ): Promise<AuthContext | null> {
@@ -109,8 +109,12 @@ export async function lookupCredential(
   if (sandbox) {
     const row = await db
       .prepare(
-        `SELECT id, workspace_id, drive_id, folder_prefix, name, token_hash, access, expires_at, revoked_at
-         FROM sandbox_tokens WHERE ${byHash ? "token_hash" : "id"} = ?`
+        `SELECT s.*, k.role AS issuer_role
+         FROM sandbox_tokens s LEFT JOIN sandbox_issuers i ON i.token_id=s.id
+         LEFT JOIN api_keys k ON k.id=i.key_id AND k.workspace_id=s.workspace_id
+         WHERE s.${byHash ? "token_hash" : "id"} = ?
+           AND (i.key_id IS NULL OR (k.id IS NOT NULL AND k.revoked_at IS NULL
+                AND (s.access='read' OR k.role IN ('read_write','admin'))))`
       )
       .bind(value)
       .first<{
@@ -121,13 +125,19 @@ export async function lookupCredential(
         name: string;
         token_hash: string;
         access: "read" | "read_write";
+        ttl_seconds: number;
+        created_by: string;
+        issuer_role: ApiKeyRole | null;
         expires_at: string;
         revoked_at: string | null;
       }>();
 
     if (!row || (byHash && !constantTimeEqualHex(row.token_hash, value))) return null;
     if (row.revoked_at) return null;
-    if (Date.parse(row.expires_at) <= Date.now()) return null;
+    // Existing D1 installations require a non-null text value. Only this
+    // explicit pair means unlimited. Reject malformed dates on timed passes.
+    const unlimited = row.ttl_seconds === 0 && row.expires_at === "";
+    if (!unlimited && !(Date.parse(row.expires_at) > Date.now())) return null;
 
     // Best-effort last_used_at update
     await db
@@ -143,7 +153,8 @@ export async function lookupCredential(
       role: row.access,
       scopedDriveId: row.drive_id,
       scopedFolderPrefix: row.folder_prefix,
-      expiresAt: row.expires_at,
+      issuer: { actor: row.created_by, role: row.issuer_role ?? row.access },
+      expiresAt: unlimited ? undefined : row.expires_at,
     };
   }
 

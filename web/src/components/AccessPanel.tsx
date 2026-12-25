@@ -38,6 +38,7 @@ const TTL_OPTIONS = [
   { label: "1 hour", seconds: 3600 },
   { label: "6 hours", seconds: 21600 },
   { label: "12 hours", seconds: 43200 },
+  { label: "No time limit", seconds: 0 },
 ];
 
 const ROLE_LABELS: Record<string, string> = {
@@ -66,7 +67,7 @@ export function AccessPanel({
   const [passName, setPassName] = useState("ai-sandbox");
   const [passDrive, setPassDrive] = useState(activeDriveId);
   const [passFolder, setPassFolder] = useState("");
-  const [passAccess, setPassAccess] = useState<"read" | "read_write">("read_write");
+  const [passAccess, setPassAccess] = useState<"read" | "read_write">("read");
   const [passTtl, setPassTtl] = useState(3600);
 
   const [keyName, setKeyName] = useState("");
@@ -88,27 +89,28 @@ export function AccessPanel({
     return (
       <div className={embedded ? "settings-stack" : "page-container"}>
         <div className="surface-card">
-          <h3>You are signed in with a temporary pass</h3>
+          <h3>You are signed in with a drive pass</h3>
           <p className="muted">
-            For safety, temporary passes cannot view, rotate, or create other keys. Sign in with an Admin workspace key to manage security.
+            For safety, drive passes cannot view, rotate, or create other keys. Sign in with an Admin workspace key to manage security.
           </p>
         </div>
       </div>
     );
   }
 
+  const active = (t: SandboxTokenEntry) => !t.revoked_at && (t.expires_at === null || Date.parse(t.expires_at) > Date.now());
   const activePassesOnSelectedDrive = sandboxTokens.filter(
-    (t) => !t.revoked_at && t.drive_id === (lockdownDriveId || activeDriveId)
+    (t) => active(t) && t.drive_id === (lockdownDriveId || activeDriveId)
   ).length;
   const activeKeyCount = apiKeys.filter((k) => !k.revoked_at).length;
-  const activePassCount = sandboxTokens.filter((t) => !t.revoked_at).length;
+  const activePassCount = sandboxTokens.filter(active).length;
 
   return (
     <div className={embedded ? "settings-stack" : "page-container"}>
       <div>
         <h1>Security &amp; keys</h1>
         <p className="page-subtitle">
-          Rotate keys in one click, lock down a drive or your whole workspace if a key leaks, and share safe temporary passes with AI tools.
+          Rotate keys in one click, lock down a drive or your whole workspace if a key leaks, and manage access for AI tools.
         </p>
       </div>
 
@@ -151,7 +153,7 @@ export function AccessPanel({
             <div className="resecure-box">
               <strong>Re-secure one drive</strong>
               <p className="muted" style={{ fontSize: "12.5px" }}>
-                Instantly turns off every active temporary AI pass on the chosen drive.
+                Instantly turns off every active AI pass on the chosen drive.
               </p>
               <div className="resecure-controls">
                 <select
@@ -242,20 +244,20 @@ export function AccessPanel({
       )}
 
       <div className="two-col-grid">
-        {/* Temporary Passes (Sandbox Tokens) */}
+        {/* Drive passes (sandbox tokens) */}
         <section className="surface-card">
           <div className="card-title-row">
             <IconShield size={18} className="accent-icon" />
-            <h3>Temporary passes (for AI &amp; sandboxes)</h3>
+            <h3>AI and sandbox passes</h3>
           </div>
           <p className="muted">
-            Give a container or AI agent access to just one drive or folder for a short time. It turns itself off automatically when time runs out.
+            Choose a drive or folder and set a time limit. You can turn off any pass below.
           </p>
 
           <div className="info-note">
             <IconShield size={15} />
             <span>
-              AI rule files (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.cursorrules</code>) stay locked as read-only for temporary passes.
+              AI rule files (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.cursorrules</code>) stay locked as read-only for these passes.
             </span>
           </div>
 
@@ -272,7 +274,7 @@ export function AccessPanel({
               });
               if (token) {
                 setFreshSecret({
-                  title: `Temporary pass "${passName}" created`,
+                  title: `Pass "${passName}" created`,
                   value: `export OPENDRIVE_API_KEY="${token}"`,
                 });
               }
@@ -329,13 +331,14 @@ export function AccessPanel({
             </div>
 
             <div className="field">
-              <span>Expires after</span>
+              <span>Access duration</span>
               <div className="chip-group">
                 {TTL_OPTIONS.map((opt) => (
                   <button
                     key={opt.seconds}
                     type="button"
                     className={`chip ${passTtl === opt.seconds ? "active" : ""}`}
+                    aria-pressed={passTtl === opt.seconds}
                     onClick={() => setPassTtl(opt.seconds)}
                   >
                     {opt.label}
@@ -345,7 +348,7 @@ export function AccessPanel({
             </div>
 
             <button type="submit" className="btn btn-primary btn-md">
-              Create temporary pass
+              {passTtl === 0 ? "Create pass with no time limit" : "Create timed pass"}
             </button>
           </form>
 
@@ -360,12 +363,12 @@ export function AccessPanel({
                       <span className="pill-soft">{t.access === "read" ? "View only" : "View & edit"}</span>
                     </div>
                     <div className="row-sub">
-                      Folder: <code>{t.folder_prefix || "All folders"}</code> · Expires{" "}
-                      {new Date(t.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                      {drives.find((d) => d.id === t.drive_id)?.name} · <code>{t.folder_prefix || "All folders"}</code> ·{" "}
+                      {t.expires_at ? (Date.parse(t.expires_at) > Date.now() ? "Expires " : "Ended ") + new Date(t.expires_at).toLocaleString() : "No time limit"}
                     </div>
                   </div>
-                  {t.revoked_at ? (
-                    <span className="pill-muted">Turned off</span>
+                  {!active(t) ? (
+                    <span className="pill-muted">{t.revoked_at ? "Turned off" : "Expired"}</span>
                   ) : (
                     <button
                       type="button"

@@ -3,8 +3,8 @@
 ## 1. One-Click Deploy to Cloudflare (Recommended)
 
 Click **Deploy to Cloudflare** in the root [README.md](../README.md).
-- Cloudflare forks `mrdulasolutions/OpenDrive` into your GitHub account, connects **Workers Builds** to that fork, and provisions **D1**, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
-- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0008`) if they don't exist yet — zero CLI commands required.
+- Cloudflare forks `mrdulasolutions/OpenDrive` into your GitHub account, connects **Workers Builds** to that fork, and provisions **D1**, **Workers KV** for OAuth, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
+- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0009`) if they don't exist yet — zero CLI commands required.
 - **Prerequisites**:
   1. Enable **R2** once in the Cloudflare Dashboard (includes 10 GB free/month with \$0 egress).
   2. If your account does not yet have Cloudflare Artifacts enabled, remove the 6-line `"artifacts"` block from root `wrangler.jsonc` in your fork — all other features run normally.
@@ -29,6 +29,12 @@ git push origin main
 
 > **Data safety:** Updating only redeploys the Worker and Web Console assets. All files in R2 and metadata/users/keys in D1 remain intact, and `worker/src/schema-init.ts` applies any new idempotent schema additions automatically on boot.
 
+### Web AI connectors
+
+The `OAUTH_KV` binding holds client registrations, approval requests and OAuth grants. [Wrangler can create this namespace](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning) on deploy. Keep the same namespace across updates. Each deployment needs its own namespace.
+
+Expose the public HTTPS routes `/mcp/web`, `/oauth/*` and `/.well-known/oauth-*` to web clients. If you use a proxy, preserve the original host and protocol. An extra login page in front of the server can block remote clients. Use [the setup guide](AI-AGENTS.md#web-apps) to connect a chat.
+
 ## 3. Local Development
 
 ```bash
@@ -44,7 +50,7 @@ Open **http://127.0.0.1:8787** in your browser. Local development runs the full 
 
 ### Check a release locally
 
-Use Node.js 24. These commands run the API and browser tests in separate local databases. They leave your normal development drive alone. The browser uses simulated security keys. No email is sent.
+Use Node.js 24. These commands run the API and browser tests in separate local databases. They leave your normal development drive alone. The browser uses simulated security keys and a local OAuth client. The test intercepts the web app callback locally. It uses no external AI account and sends no email.
 
 ```bash
 # From the repository root

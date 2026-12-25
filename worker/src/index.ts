@@ -54,7 +54,7 @@ app.use("*", async (c, next) => {
   const requestId = crypto.randomUUID().slice(0, 12);
   c.set("requestId", requestId);
   await next();
-  if ((c.req.path.startsWith("/v1/") || c.req.path.startsWith("/s/") || c.req.path === "/mcp") && c.res.status !== 101) {
+  if ((c.req.path.startsWith("/v1/") || c.req.path.startsWith("/s/") || c.req.path === "/mcp" || c.req.path === "/mcp/web") && c.res.status !== 101) {
     c.res.headers.set("Cache-Control", "private, no-store");
   }
   c.res.headers.set("X-Content-Type-Options", "nosniff");
@@ -104,7 +104,7 @@ app.use("/s/*", async (c, next) => {
   await ensureSchema(c.env.DB);
   await next();
 });
-app.use("/mcp", async (c, next) => {
+app.use("/mcp/*", async (c, next) => {
   await ensureSchema(c.env.DB);
   await next();
 });

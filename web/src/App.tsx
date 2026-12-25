@@ -25,6 +25,7 @@ import { ArtifactsPanel } from "./components/ArtifactsPanel";
 import { LogoFinder } from "./components/BrandLogos";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConnectAI } from "./components/ConnectAI";
+import { draftKey, WebConsent, webConsent } from "./components/WebConnect";
 import { CopyButton } from "./components/CopyButton";
 import { DiffViewer } from "./components/DiffViewer";
 import { FilePreview } from "./components/FilePreview";
@@ -187,7 +188,7 @@ export function App() {
   // Public share / dropbox token from URL (?share=od_shr_...)
   const [shareToken, setShareToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get("share");
+    return webConsent ? null : params.get("share");
   });
 
   // Files & folder browsing
@@ -277,12 +278,13 @@ export function App() {
   // A storage event reaches other tabs, including those using sessionStorage.
   const leaveSession = useCallback((expired: boolean) => {
     signingOut.current = true;
+    localStorage.removeItem(draftKey);
     if (localStorage.getItem("opendrive_token") === token || !expired) localStorage.removeItem("opendrive_token");
     sessionStorage.removeItem("opendrive_token");
     wsRef.current?.close();
     sessionStorage.setItem("opendrive_signed_out", expired ? "expired" : "done");
     if (!expired) localStorage.setItem("opendrive_logout", String(Date.now()));
-    window.location.replace(window.location.pathname);
+    window.location.replace(webConsent ? window.location.href : window.location.pathname);
   }, [token]);
 
   useEffect(() => {
@@ -295,7 +297,7 @@ export function App() {
         signingOut.current = true;
         sessionStorage.removeItem("opendrive_token");
         wsRef.current?.close();
-        window.location.replace(window.location.pathname);
+        window.location.replace(webConsent ? window.location.href : window.location.pathname);
       }
     };
     const restored = (event: PageTransitionEvent) => {
@@ -349,7 +351,7 @@ export function App() {
       .catch(() => {});
 
     const qs = new URLSearchParams(window.location.search);
-    const inviteToken = qs.get("invite");
+    const inviteToken = webConsent ? null : qs.get("invite");
     if (inviteToken && inviteToken.startsWith("od_inv_")) {
       window.history.replaceState({}, "", window.location.pathname);
       publicApi
@@ -469,6 +471,7 @@ export function App() {
   }, [activeDriveId]);
 
   useEffect(() => {
+    if (webConsent) return;
     loadFiles();
     loadPresenceAndApprovals();
   }, [loadFiles, loadPresenceAndApprovals]);
@@ -478,7 +481,7 @@ export function App() {
   const liveState = useRef({loadFiles, loadPresenceAndApprovals, editorDirty, selectedFile, viewingRev});
   liveState.current = {loadFiles, loadPresenceAndApprovals, editorDirty, selectedFile, viewingRev};
   useEffect(() => {
-    if (!token || !activeDriveId) return;
+    if (webConsent || !token || !activeDriveId) return;
     let stopped = false;
     let timer: number;
     let socket: WebSocket | null = null;
@@ -762,6 +765,7 @@ export function App() {
 
   // Global keyboard shortcuts: Cmd+K (Command Palette), Cmd+S (Save), [ (Collapse sidebar)
   useEffect(() => {
+    if (webConsent) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!token) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -890,6 +894,7 @@ export function App() {
       const marker = await api.signInWithPasskey(rememberDevice);
       sessionStorage.removeItem("opendrive_retry_logout");
       persistSessionToken(marker, rememberDevice);
+      setToast(null);
       setAuthInput("");
       setView("files");
     } catch (err) {
@@ -902,7 +907,7 @@ export function App() {
   const verifyAndSignIn = async (rawSecret: string, remember: boolean) => {
     const candidate = rawSecret.trim();
     if (!/^od_(key|sbx)_[A-Za-z0-9_-]+$/.test(candidate)) {
-      setSignInError("Enter a workspace key or a temporary pass.");
+      setSignInError("Enter a workspace key or a drive pass.");
       return;
     }
     setSigningIn(true);
@@ -1078,6 +1083,7 @@ export function App() {
             </div>
           </div>
 
+          {webConsent && <div className="info-note">Sign in to review a request from {webConsent.host}. You’ll choose what to share next.</div>}
           {toast && <div className={`alert alert-${toast.kind}`}>{toast.text}</div>}
 
           {bootstrapped === false ? (
@@ -1174,10 +1180,10 @@ export function App() {
               </button>
 
               <details className="auth-manual">
-                <summary>Use a workspace key or temporary pass</summary>
+                <summary>Use a workspace key or drive pass</summary>
                 <form onSubmit={handleSignIn} className="stack-form">
                   <label className="field">
-                    <span>Workspace key or temporary pass</span>
+                    <span>Workspace key or drive pass</span>
                     <div className="auth-input-wrap">
                       <input
                         type={showAuthInput ? "text" : "password"}
@@ -1217,6 +1223,11 @@ export function App() {
         </div>
       </div>
     );
+  }
+
+  if (webConsent) {
+    if (!workspaceInfo) return <main className="setup-shell">Loading your workspace…</main>;
+    return <WebConsent api={api} workspace={workspaceInfo} drives={drives} consent={webConsent} />;
   }
 
   // -------------------------------------------------------------------------
@@ -2515,6 +2526,8 @@ export function App() {
         {/* CONNECT AI VIEW */}
         {view === "agents" && (
           <ConnectAI
+            key={activeDriveId}
+            canEdit={workspaceInfo?.role !== "read"}
             api={api}
             drives={drives}
             activeDrive={activeDrive}

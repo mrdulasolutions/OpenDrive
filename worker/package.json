@@ -14,6 +14,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
     "@simplewebauthn/server": "^13.3.3",
     "hono": "^4.7.0",
     "isomorphic-git": "^1.45.16"

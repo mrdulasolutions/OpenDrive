@@ -86,11 +86,11 @@ tokenRoutes.delete("/keys/:keyId", async (c) => {
 
   const keyId = c.req.param("keyId");
   const now = new Date().toISOString();
-  const res = await c.env.DB.prepare(
-    "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL"
-  )
-    .bind(now, keyId, auth.workspaceId)
-    .run();
+  const [res] = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL")
+      .bind(now, keyId, auth.workspaceId),
+    revokeIssuedPasses(c.env.DB, auth.workspaceId, keyId, now),
+  ]);
 
   if (res.meta.changes === 0) {
     return c.json({ error: "not_found", message: "API key not found or already revoked." }, 404);
@@ -133,6 +133,7 @@ tokenRoutes.post("/keys/:keyId/rotate", async (c) => {
        WHERE id=? AND workspace_id=? AND revoked_at IS NULL RETURNING role`
     ).bind(newId, displayPrefix, keyHash, now, existing.id, auth.workspaceId),
     c.env.DB.prepare("UPDATE api_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL").bind(now, existing.id),
+    revokeIssuedPasses(c.env.DB, auth.workspaceId, existing.id, now),
   ]);
   const role = created.results[0]?.role;
   if (!role) return c.json({ error: "not_found", message: "Active API key not found." }, 404);
@@ -278,8 +279,13 @@ tokenRoutes.post("/security/lockdown", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Scoped Short-Lived Sandbox Tokens (/v1/sandbox-tokens)
+// Scoped AI and sandbox passes (/v1/sandbox-tokens)
 // ---------------------------------------------------------------------------
+
+function revokeIssuedPasses(db: D1Database, workspace: string, keyId: string, now: string) {
+  return db.prepare(`UPDATE sandbox_tokens SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL
+     AND id IN (SELECT token_id FROM sandbox_issuers WHERE key_id=?)`).bind(now, workspace, keyId);
+}
 
 tokenRoutes.get("/sandbox-tokens", async (c) => {
   const auth = c.get("auth");
@@ -289,7 +295,7 @@ tokenRoutes.get("/sandbox-tokens", async (c) => {
 
   const rows = await c.env.DB.prepare(
     `SELECT id, workspace_id, drive_id, folder_prefix, name, prefix, access, ttl_seconds,
-            expires_at, created_by, created_at, last_used_at, revoked_at
+            NULLIF(expires_at, '') AS expires_at, created_by, created_at, last_used_at, revoked_at
      FROM sandbox_tokens
      WHERE workspace_id = ?
      ORDER BY created_at DESC`
@@ -312,6 +318,7 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
     name?: string;
     access?: SandboxAccess;
     ttl_seconds?: number;
+    no_expiry?: boolean;
   }>();
 
   const access: SandboxAccess = body.access || "read";
@@ -322,8 +329,17 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
     return c.json({ error: "forbidden", message: "Read-only API key cannot mint read_write sandbox tokens." }, 403);
   }
 
-  const ttl = body.ttl_seconds ?? DEFAULT_SANDBOX_TTL;
-  if (!Number.isInteger(ttl) || ttl < MIN_SANDBOX_TTL || ttl > MAX_SANDBOX_TTL) {
+  const unlimited = body.no_expiry === true;
+  if ((body.no_expiry !== undefined && typeof body.no_expiry !== "boolean") ||
+      (unlimited && body.ttl_seconds !== undefined)) {
+    return c.json({ error: "bad_request", message: "Use no_expiry: true without ttl_seconds." }, 400);
+  }
+  const sso = auth.tokenId.startsWith("sso_");
+  if (unlimited && sso) {
+    return c.json({ error: "forbidden", message: "Sign in with a passkey or workspace key for unlimited access." }, 403);
+  }
+  const ttl = unlimited ? 0 : (body.ttl_seconds ?? DEFAULT_SANDBOX_TTL);
+  if (!unlimited && (!Number.isInteger(ttl) || ttl < MIN_SANDBOX_TTL || ttl > MAX_SANDBOX_TTL)) {
     return c.json(
       {
         error: "bad_request",
@@ -340,7 +356,10 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
 
   let folderPrefix = "";
   try {
-    folderPrefix = normalizeFolderPrefix(body.folder_prefix);
+    folderPrefix = normalizeFolderPrefix(body.folder_prefix?.trim());
+    if (body.folder_prefix?.trim() && !folderPrefix) {
+      return c.json({ error: "bad_request", message: "Enter a folder name or leave it blank for the whole drive." }, 400);
+    }
   } catch (err) {
     return c.json({ error: "bad_request", message: String(err) }, 400);
   }
@@ -350,10 +369,10 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
   const tokenHash = await sha256Hex(token);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const expiresIso = new Date(nowMs + ttl * 1000).toISOString();
+  const expiresIso = unlimited ? "" : new Date(nowMs + ttl * 1000).toISOString();
   const name = (body.name || `sandbox-${drive.slug}`).trim();
 
-  await c.env.DB.prepare(
+  const insert = c.env.DB.prepare(
     `INSERT INTO sandbox_tokens
      (id, workspace_id, drive_id, folder_prefix, name, prefix, token_hash, access, ttl_seconds, expires_at, created_by, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -371,8 +390,15 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
       expiresIso,
       auth.actor,
       nowIso
-    )
-    .run();
+    );
+  if (sso) {
+    await insert.run();
+  } else {
+    await c.env.DB.batch([
+      insert,
+      c.env.DB.prepare("INSERT INTO sandbox_issuers (token_id,key_id) VALUES (?,?)").bind(id, auth.tokenId),
+    ]);
+  }
 
   await recordAudit(c.env.DB, auth, "sandbox_token.create", drive.id, id, {
     name,
@@ -393,7 +419,7 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
         prefix: displayPrefix,
         access,
         ttl_seconds: ttl,
-        expires_at: expiresIso,
+        expires_at: expiresIso || null,
         created_at: nowIso,
         token,
         protected_files_enforced: true,

@@ -2127,6 +2127,52 @@ input:focus, select:focus {
    Magical Connect AI Setup Flow
    ========================================================================= */
 
+/* Web AI setup and the same-origin OAuth approval screen */
+.ai-pass-options { padding: 0; border: 0; margin: 0; min-width: 0; }
+.web-app-grid, .web-access-fields {
+  display: grid;
+  gap: 0.85rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.web-app-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.55rem; }
+.web-app-grid .tool-card { padding: 0.9rem 0.7rem; }
+.web-access-fields .field { min-width: 0; }
+.web-access-fields .field :is(input,select) { width: 100%; min-width: 0; }
+.web-connector-url, .web-consent-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.web-connector-url code {
+  flex: 1 1 230px;
+  background: var(--surface-subtle);
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.web-connector-url span { font-weight: 600; }
+.web-connector-steps { margin: 0; padding-left: 1.3rem; line-height: 1.55; }
+.web-connector-steps li + li { margin-top: 0.55rem; }
+.web-connector-steps li::marker { color: var(--accent); font-weight: 600; }
+.web-consent .setup-card { max-width: 710px; overflow-wrap: anywhere; }
+.web-consent-actions { justify-content: flex-end; }
+.web-consent .btn { min-height: 40px; }
+.web-consent .muted { margin: 0; }
+@media (max-width: 1140px) {
+  .web-app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .web-access-fields { grid-template-columns: minmax(0, 1fr); }
+  .connect-ai-page .page-header > div:first-child { flex-basis: 100%; }
+  .web-app-grid .tool-card { padding: 0.65rem 0.5rem; }
+  .connect-ai-page .page-header { flex-wrap: wrap; }
+  .web-consent { padding: 0.8rem; }
+  .web-consent .setup-card { padding: 1.2rem; }
+}
+
 .connect-ai-page {
   display: flex;
   flex-direction: column;

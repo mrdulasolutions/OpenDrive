@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { webConnector } from "./web-connector.mjs";
 
 const base = new URL(process.env.OPENDRIVE_URL || "http://localhost:8787");
 assert.ok(["localhost", "127.0.0.1"].includes(base.hostname));
@@ -89,6 +90,7 @@ try {
   await page.getByTitle("Connected live").waitFor({state:"attached"});
   await page.locator("button.file-row").filter({hasText:"roadmap.md"}).first().click();
   await checkDownload(page, content);
+  await webConnector(page, base, button);
   const second = await page.context().newPage();
   await second.goto(base.origin);
   await button(second, "Settings").waitFor();
@@ -106,7 +108,16 @@ try {
   await logout(phone);
   await button(phone,"Sign in with a passkey").click();
   await button(phone, "Open navigation menu").waitFor();
-  console.log("PASS mobile recovery and platform passkey");
+  await button(phone, "Open navigation menu").click();
+  await button(phone, "Connect AI").click();
+  await button(phone, "Grok").click();
+  await button(phone, "No time limit").click();
+  const cardWidth = await phone.locator(".connect-ai-page").evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.ok(cardWidth <= 1, "Web app setup must fit a phone screen");
+  await button(phone, "Manage access →").click();
+  await button(phone, "No time limit").click();
+  await button(phone, "Create pass with no time limit").waitFor();
+  console.log("PASS mobile recovery, platform passkey, web apps and pass settings");
 
   await page.locator("input[type=file]").setInputFiles(await card.path());
   await settings(page);
