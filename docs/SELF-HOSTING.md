@@ -3,14 +3,33 @@
 ## 1. One-Click Deploy to Cloudflare (Recommended)
 
 Click **Deploy to Cloudflare** in the root [README.md](../README.md).
-- Cloudflare provisions **D1**, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
+- Cloudflare forks `mrdulasolutions/OpenDrive` into your GitHub account, connects **Workers Builds** to that fork, and provisions **D1**, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
 - On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0005`) if they don't exist yet — zero CLI commands required.
 - **Prerequisites**:
   1. Enable **R2** once in the Cloudflare Dashboard (includes 10 GB free/month with \$0 egress).
   2. If your account does not yet have Cloudflare Artifacts enabled, remove the 6-line `"artifacts"` block from root `wrangler.jsonc` in your fork — all other features run normally.
   3. Optional automatic invite emails: turn on **Email → Email Sending** for your domain in the Cloudflare Dashboard (or share 1-click invite links in chat with zero email setup).
 
-## 2. Local Development
+## 2. Getting Updates After a 1-Click Deploy
+
+Because Cloudflare connects Workers Builds to **your GitHub fork**, upstream commits pushed to `mrdulasolutions/OpenDrive` will **never** overwrite your live instance unexpectedly.
+
+### Option A: 2-Click Update in GitHub (Recommended)
+1. Open your forked `OpenDrive` repository on GitHub.
+2. Click **Sync fork** → **Update branch**.
+3. Cloudflare Workers Builds detects the new commit on `main` and automatically builds and deploys the update in ~60 seconds.
+
+### Option B: Update via Git CLI
+```bash
+git remote add upstream https://github.com/mrdulasolutions/OpenDrive.git
+git fetch upstream
+git merge upstream/main
+git push origin main
+```
+
+> **Data safety:** Updating only redeploys the Worker and Web Console assets. All files in R2 and metadata/users/keys in D1 remain intact, and `worker/src/schema-init.ts` applies any new idempotent schema additions automatically on boot.
+
+## 3. Local Development
 
 ```bash
 # 1. Install & build the Web Console
@@ -23,7 +42,7 @@ npm run dev
 
 Open **http://127.0.0.1:8787** in your browser. Local development runs the full Cloudflare stack locally (D1, R2, SQLite Durable Objects, Email stub, and local Artifacts simulator via `remote: false`).
 
-## 3. Manual Production Deploy
+## 4. Manual Production Deploy
 
 ```bash
 npm run deploy
@@ -31,7 +50,7 @@ npm run deploy
 
 Runs `npm run build && npx wrangler d1 migrations apply DB --remote && npx wrangler deploy`.
 
-## 4. Optional Workers AI & Vectorize Upgrades
+## 5. Optional Workers AI & Vectorize Upgrades
 
 OpenDrive works out of the box on Cloudflare's Free plan using built-in Markdown extractors and D1 BM25 + DO FTS5 hybrid search. To upgrade to GPU-powered OCR/PDF extraction (`toMarkdown`) and dense vector retrieval (`@cf/baai/bge-base-en-v1.5` + Vectorize RRF), add these optional bindings to `wrangler.jsonc`:
 
@@ -40,7 +59,7 @@ OpenDrive works out of the box on Cloudflare's Free plan using built-in Markdown
 "vectorize": [{ "binding": "VECTORIZE", "index_name": "opendrive-search" }]
 ```
 
-## 5. Supported File Types & Limits
+## 6. Supported File Types & Limits
 
 - **Store, Download & Stream Anything**: Any binary or text format stored as raw bytes in R2.
 - **Smart Text & Code Editing**: 35+ text/code formats support in-browser editing, line-range reads, outline skeletons, `fff` edge search, and automatic 3-way line merge.
@@ -56,7 +75,7 @@ OpenDrive works out of the box on Cloudflare's Free plan using built-in Markdown
 | **Bulk delete safeguard** | **10+ files** | Configurable via `BULK_DELETE_SAFEGUARD_THRESHOLD`. |
 | **White-label logo upload** | **2 MB** | PNG, JPEG, WebP, or sanitized SVG. |
 
-## 6. Estimated Cloudflare Costs (`$0` Egress)
+## 7. Estimated Cloudflare Costs (`$0` Egress)
 
 | Resource | Free Tier (`$0/mo`) | Workers Paid (`$5/mo` base) |
 | :--- | :--- | :--- |
@@ -64,7 +83,7 @@ OpenDrive works out of the box on Cloudflare's Free plan using built-in Markdown
 | **D1 Metadata** | 500 MB/DB, 5M reads/day, 100k writes/day | 10 GB/DB (5 GB incl., then \$0.75/GB-mo) |
 | **Durable Objects (SQLite)** | 100k reqs/day, 5 GB storage | 1M reqs + 400k GB-s/mo incl. |
 
-## 7. Running Tests & Live E2E Smoke Suite
+## 8. Running Tests & Live E2E Smoke Suite
 
 ```bash
 # Worker unit tests & typecheck

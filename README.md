@@ -17,8 +17,16 @@ OpenDrive is like Google Drive or Dropbox — except **you own it**, it runs on 
 3. **Drop in a file — or click "Connect AI."**
    Drag files straight into your browser, pin your drive to Mac Finder or Windows File Explorer, or hook up your favorite AI tool in one click.
 
-### How do I get updates later?
-When you click **Deploy to Cloudflare**, Cloudflare makes a private copy (a "fork") of OpenDrive inside your GitHub account. That way your drive never changes by surprise. Whenever we ship fixes or new features, just open your GitHub copy, click **Sync fork → Update branch**, and Cloudflare automatically builds and deploys the update to your live drive in about a minute.
+## How updates work after 1-click deploy
+
+When you click **Deploy to Cloudflare**, Cloudflare creates a fork (your own copy) of `mrdulasolutions/OpenDrive` in your GitHub account and connects **Cloudflare Workers Builds** to your fork.
+
+- **No surprise changes:** Updates we push to `mrdulasolutions/OpenDrive` do **not** automatically overwrite your live drive. You decide when to update.
+- **Update in 2 clicks whenever you want:**
+  1. Open your forked `OpenDrive` repository in your GitHub account.
+  2. Click **Sync fork** → **Update branch**.
+  3. Cloudflare Workers Builds automatically rebuilds and deploys the latest version to your live URL in about 60 seconds.
+- **Your files and keys stay safe:** Updating only replaces the app code — all of your files (R2), folders, users, keys, and settings (D1) stay untouched, and any new database tables are added automatically on the next load.
 
 ---
 
