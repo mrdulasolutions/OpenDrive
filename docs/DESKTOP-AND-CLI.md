@@ -2,7 +2,7 @@
 
 ## Open in Finder
 
-On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.0/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
+On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.1/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
 
 Sign in to the HTTPS web console with a workspace key. Click **Open in Finder** in the file list. For read-only access choose **Mount drive → View only** first. Your browser may ask to open OpenDrive. On a self-hosted server, check the server address when the app asks for permission.
 

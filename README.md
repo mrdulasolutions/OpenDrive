@@ -40,7 +40,7 @@ Connect **Claude Code**, **Grok Build**, **Hermes**, **OpenClaw**, **OpenCode**,
 - **Watch it live:** See which AI is editing a file right now, click **Follow** to jump along with it, or leave `@claude` / `@grok` comments on specific lines.
 
 ### Open your drive on Mac or Windows
-- **Mac** · [Download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.0/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** beside your drive name in the web console. Eject the drive under **Locations** to disconnect.
+- **Mac** · [Download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.1/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** beside your drive name in the web console. Eject the drive under **Locations** to disconnect.
 - **Windows** · Choose **Mount drive → Windows** for File Explorer setup.
 - **Doesn't fill up your hard drive:** Files only download when you open them.
 

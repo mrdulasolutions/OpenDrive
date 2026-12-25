@@ -16,25 +16,38 @@ static void addVolume(NSURL *url) {
     LSSharedFileListRef volumes = LSSharedFileListCreate(NULL, kLSSharedFileListFavoriteVolumes, NULL);
     if (!volumes) return;
     CFArrayRef items = LSSharedFileListCopySnapshot(volumes, NULL);
-    BOOL found = NO;
+    // The same path can resolve to an earlier NFS server. Its bookmark
+    // still resolves, but Finder hides it because the volume ID changed.
+    // Refresh only this drive's entry, preserving its sidebar position.
+    LSSharedFileListItemRef after = kLSSharedFileListItemLast;
+    BOOL replaced = NO;
     if (items) {
         for (CFIndex i=0; i<CFArrayGetCount(items); i++) {
             LSSharedFileListItemRef item = (LSSharedFileListItemRef)CFArrayGetValueAtIndex(items, i);
             CFURLRef existing = LSSharedFileListItemCopyResolvedURL(item,
                 kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes, NULL);
             if (existing) {
-                found = [[(__bridge NSURL *)existing path] isEqualToString:url.path];
+                BOOL matches = [[(__bridge NSURL *)existing path] isEqualToString:url.path];
                 CFRelease(existing);
-                if (found) break;
+                if (matches) {
+                    if (!replaced) {
+                        after = i == 0 ? kLSSharedFileListItemBeforeFirst :
+                            (LSSharedFileListItemRef)CFArrayGetValueAtIndex(items, i-1);
+                    }
+                    if (LSSharedFileListItemRemove(volumes, item) != noErr) {
+                        CFRelease(items);
+                        CFRelease(volumes);
+                        return;
+                    }
+                    replaced = YES;
+                }
             }
         }
-        CFRelease(items);
     }
-    if (!found) {
-        LSSharedFileListItemRef item = LSSharedFileListInsertItemURL(volumes,
-            kLSSharedFileListItemLast, NULL, NULL, (__bridge CFURLRef)url, NULL, NULL);
-        if (item) CFRelease(item);
-    }
+    LSSharedFileListItemRef entry = LSSharedFileListInsertItemURL(volumes,
+        after, (__bridge CFStringRef)url.lastPathComponent, NULL, (__bridge CFURLRef)url, NULL, NULL);
+    if (entry) CFRelease(entry);
+    if (items) CFRelease(items);
     CFRelease(volumes);
 }
 
@@ -83,17 +96,33 @@ int confirmServer(const char *origin) {
 
 @interface DriveDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL receivedLink;
+@property(nonatomic, strong) NSAlert *welcome;
 @end
 
 @implementation DriveDelegate
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     self.receivedLink = YES;
+    [self.welcome.window orderOut:nil];
+    self.welcome = nil;
     if (urls.count == 1) openLink((char *)urls.firstObject.absoluteString.UTF8String);
 }
+- (void)dismissWelcome:(id)sender {
+    [self.welcome.window orderOut:nil];
+    self.welcome = nil;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    if (!self.receivedLink) {
-        notice(@"OpenDrive is ready", @"In your OpenDrive web console, choose Mount drive and click Open in Finder. Eject the drive under Locations when you’re done.");
-    }
+    if (self.receivedLink) return;
+    // A modal welcome would block incoming links until the user clicks OK.
+    self.welcome = [[NSAlert alloc] init];
+    self.welcome.messageText = @"OpenDrive is ready";
+    self.welcome.informativeText = @"Click Open in Finder beside your drive name in the web console. Eject the drive under Locations when you’re done.";
+    NSButton *done = [self.welcome addButtonWithTitle:@"OK"];
+    done.target = self;
+    done.action = @selector(dismissWelcome:);
+    [self.welcome layout];
+    [self.welcome.window center];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.welcome.window makeKeyAndOrderFront:nil];
 }
 @end
 

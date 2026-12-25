@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpenDriveApi } from "../api";
 
-export const macDownload = "https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.0/OpenDrive-Mac.zip";
+export const macDownload = "https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.1/OpenDrive-Mac.zip";
 export const isMac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 
 type Launch = {
@@ -14,9 +14,11 @@ type Launch = {
 export function useFinder(api: OpenDriveApi) {
   const [launch, setLaunch] = useState<Launch>();
   const pending = useRef<AbortController | null>(null);
+  const retry = useRef<{ url: string; until: number } | null>(null);
   const reset = useCallback(() => {
     pending.current?.abort();
     pending.current = null;
+    retry.current = null;
     setLaunch(undefined);
   }, []);
   useEffect(() => {
@@ -25,6 +27,19 @@ export function useFinder(api: OpenDriveApi) {
   }, [api, reset]);
 
   const open = async (drive: string, readOnly: boolean) => {
+    // Some browsers require a direct user gesture to open an app. On retry
+    // reuse the pending link synchronously and leave its status poll running.
+    if (launch?.stage === "install" && launch.drive === drive && launch.readOnly === readOnly &&
+        retry.current && performance.now() < retry.current.until) {
+      try {
+        window.location.assign(retry.current.url);
+        return;
+      } catch {
+        reset();
+        setLaunch({ drive, readOnly, stage: "error", message: "Allow this site to open OpenDrive and try again." });
+        return;
+      }
+    }
     reset();
     const controller = new AbortController();
     const { signal } = controller;
@@ -38,11 +53,14 @@ export function useFinder(api: OpenDriveApi) {
     }
     show("waiting", "Allow your browser to open OpenDrive if asked.");
     try {
+      const until = performance.now() + 110_000;
       const { id, ticket } = await api.requestFinder(drive, readOnly, signal);
       if (signal.aborted) return;
       if (!id || !ticket) throw new Error("Update your OpenDrive server to connect Finder.");
       const params = new URLSearchParams({ server: location.origin, ticket });
-      window.location.assign("opendrive://mount?" + params.toString());
+      const url = "opendrive://mount?" + params.toString();
+      retry.current = { url, until };
+      window.location.assign(url);
 
       // The browser cannot tell whether a native app is installed. Only
       // report success once the app confirms the OS mount and Finder open.
@@ -67,12 +85,17 @@ export function useFinder(api: OpenDriveApi) {
           show("error", "OpenDrive couldn’t connect. Check the message on your Mac and try again.");
           return;
         }
-        if (state === "opening") show("opening", "Connecting your drive…");
+        if (state === "opening") {
+          retry.current = null;
+          show("opening", "Connecting your drive…");
+        }
         else if (attempt >= 3) show("install", "If Finder didn’t open, download and open the Mac app once, then try again.");
       }
       show("error", "The app hasn’t confirmed the connection. Check Finder or try again.");
     } catch (err) {
       show("error", err instanceof Error ? err.message : "Couldn't connect to Finder. Try again.");
+    } finally {
+      if (!signal.aborted) retry.current = null;
     }
   };
   return { launch, open, reset };

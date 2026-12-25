@@ -184,14 +184,20 @@ func connect(link string) error {
 	if !validID.MatchString(g.DriveID) || !validID.MatchString(g.ID) || !strings.HasPrefix(g.Token, "od_sbx_") || (g.Access != "read" && g.Access != "read_write") || time.Until(g.Expires) < time.Minute {
 		return errors.New("The workspace returned an invalid drive authorization.")
 	}
-	reported := false
+	reported, retired := false, false
 	report := func(state string) {
 		reported = true
-		_ = post(origin, g.ID+"/result", g.Token, map[string]string{"state": state}, nil)
+		err := post(origin, g.ID+"/result", g.Token, map[string]string{"state": state}, nil)
+		retired = err == nil && state != "mounted" && state != "connected"
 	}
+	// Report setup errors before closing the grant. A revoked credential
+	// cannot submit a result, leaving the console waiting for the app.
 	defer func() {
 		if !reported {
 			report("failed")
+		}
+		if !retired {
+			_ = post(origin, g.ID+"/close", g.Token, struct{}{}, nil)
 		}
 	}()
 	root, err := config.DefaultMountBaseDir()
@@ -244,7 +250,6 @@ func connect(link string) error {
 	api.CFAccessClientID, api.CFAccessClientSecret = "", ""
 	api.HTTP.CheckRedirect = rejectRedirect
 	detached := make(chan struct{})
-	defer post(origin, g.ID+"/close", g.Token, struct{}{}, nil)
 	ctx, cancel := context.WithDeadline(context.Background(), g.Expires.Add(-30*time.Second))
 	defer cancel()
 	return mount.Run(ctx, api, mount.Options{DriveID: g.DriveID, MountPath: target, ReadOnly: readOnly, CacheBytes: 10 << 30, Detached: detached,
