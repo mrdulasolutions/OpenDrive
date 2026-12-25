@@ -37,6 +37,31 @@ type dirtyEntry struct {
 	baseRev        int
 	activeHandles  int
 	timer          *time.Timer
+	retryDelay     time.Duration // backoff after a transient flush failure
+}
+
+const maxFlushRetryDelay = 30 * time.Second
+
+// isStaleVersion reports a 409 stale_version: the server rejected the write
+// because the file changed since baseRev and saved the incoming bytes as a
+// conflict copy, so the local edit is preserved server-side.
+func isStaleVersion(err error) (*client.APIError, bool) {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "stale_version" {
+		return apiErr, true
+	}
+	return nil, false
+}
+
+// isRetryableFlushError reports failures worth retrying later: network
+// errors, rate limiting and server errors. Other 4xx (read-only token,
+// protected file, quota) will not succeed on retry.
+func isRetryableFlushError(err error) bool {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == 429 || apiErr.Status >= 500
+	}
+	return !errors.Is(err, context.Canceled)
 }
 
 // OpenDriveFS implements billy.Filesystem (and billy.Change) backed by the
@@ -203,10 +228,18 @@ func (fs *OpenDriveFS) scheduleFlushLocked(rel string, de *dirtyEntry) {
 	if fs.closed || de.deleted || !de.dirty {
 		return
 	}
+	fs.armFlushTimerLocked(rel, de, fs.getFlushDelayLocked())
+}
+
+// armFlushTimerLocked (re)starts the debounce/retry timer for rel.
+// Caller MUST hold both fs.mu and de.mu.
+func (fs *OpenDriveFS) armFlushTimerLocked(rel string, de *dirtyEntry, delay time.Duration) {
+	if fs.closed || de.deleted || !de.dirty {
+		return
+	}
 	if de.timer != nil {
 		de.timer.Stop()
 	}
-	delay := fs.getFlushDelayLocked()
 	de.timer = time.AfterFunc(delay, func() {
 		fs.mu.Lock()
 		if fs.closed {
@@ -226,7 +259,6 @@ func (fs *OpenDriveFS) flushDirtyEntry(ctx context.Context, rel string, de *dirt
 
 	for {
 		fs.mu.RLock()
-		existing, hasExisting := fs.files[rel]
 		de.mu.Lock()
 		if de.deleted || !de.dirty {
 			de.mu.Unlock()
@@ -236,16 +268,24 @@ func (fs *OpenDriveFS) flushDirtyEntry(ctx context.Context, rel string, de *dirt
 		snap := make([]byte, len(de.data))
 		copy(snap, de.data)
 		snapVersion := de.version
+		// Always send the revision the local edit was based on. Raising it to
+		// the latest server revision would make the server accept the upload
+		// and silently overwrite a concurrent edit instead of merging it or
+		// saving a conflict copy.
 		expectedRev := de.baseRev
-		if hasExisting && existing.Revision > expectedRev {
-			expectedRev = existing.Revision
-		}
 		de.mu.Unlock()
 		fs.mu.RUnlock()
 
 		res, err := fs.api.WriteBytes(ctx, fs.driveID, rel, snap, expectedRev)
 		if err != nil {
+			if apiErr, stale := isStaleVersion(err); stale {
+				fs.resolveStaleFlush(ctx, rel, de, snapVersion, apiErr)
+				return nil
+			}
 			_ = fs.Refresh(ctx)
+			if isRetryableFlushError(err) {
+				fs.scheduleRetry(rel, de)
+			}
 			return err
 		}
 
@@ -258,6 +298,7 @@ func (fs *OpenDriveFS) flushDirtyEntry(ctx context.Context, rel string, de *dirt
 		}
 		de.baseRev = res.File.Revision
 		de.flushedVersion = snapVersion
+		de.retryDelay = 0
 
 		updated := res.File
 		if de.version == snapVersion {
@@ -292,6 +333,60 @@ func (fs *OpenDriveFS) flushDirtyEntry(ctx context.Context, rel string, de *dirt
 	}
 }
 
+// resolveStaleFlush handles a 409 stale_version. The server has already saved
+// the uploaded bytes as a conflict copy, so re-uploading would only mint
+// another copy on every retry. Mark the buffered edit as saved (if nothing
+// newer was written meanwhile), adopt the server's current revision as the
+// base for any further writes, and reload the listing so the conflict copy
+// and the teammate's version both show up.
+func (fs *OpenDriveFS) resolveStaleFlush(ctx context.Context, rel string, de *dirtyEntry, snapVersion uint64, apiErr *client.APIError) {
+	currentRev := 0
+	if v, ok := apiErr.Raw["current_revision"].(float64); ok {
+		currentRev = int(v)
+	}
+	conflictPath, _ := apiErr.Raw["conflict_path"].(string)
+	fmt.Fprintf(os.Stderr, "opendrive mount: '%s' was changed by someone else; your version was saved as '%s'\n", rel, conflictPath)
+
+	fs.mu.Lock()
+	de.mu.Lock()
+	if currentRev > de.baseRev {
+		de.baseRev = currentRev
+	}
+	de.retryDelay = 0
+	if de.version == snapVersion {
+		de.dirty = false
+		de.flushedVersion = snapVersion
+		if de.timer != nil {
+			de.timer.Stop()
+			de.timer = nil
+		}
+		if de.activeHandles == 0 && fs.dirtyFiles[rel] == de {
+			delete(fs.dirtyFiles, rel)
+		}
+	}
+	de.mu.Unlock()
+	fs.mu.Unlock()
+	_ = fs.Refresh(ctx)
+}
+
+// scheduleRetry re-arms the flush timer with exponential backoff after a
+// transient failure, so a buffered edit is not left only in RAM.
+func (fs *OpenDriveFS) scheduleRetry(rel string, de *dirtyEntry) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	de.mu.Lock()
+	defer de.mu.Unlock()
+	if de.retryDelay == 0 {
+		de.retryDelay = fs.getFlushDelayLocked()
+	} else {
+		de.retryDelay *= 2
+	}
+	if de.retryDelay > maxFlushRetryDelay {
+		de.retryDelay = maxFlushRetryDelay
+	}
+	fs.armFlushTimerLocked(rel, de, de.retryDelay)
+}
+
 func (fs *OpenDriveFS) Refresh(ctx context.Context) error {
 	allFiles, err := fs.api.ListAllFiles(ctx, fs.driveID, false)
 	if err != nil {
@@ -321,9 +416,9 @@ func (fs *OpenDriveFS) Refresh(ctx context.Context) error {
 					Filename: path.Base(rel),
 					Revision: de.baseRev,
 				}
-			} else if entry.Revision > de.baseRev {
-				de.baseRev = entry.Revision
 			}
+			// Keep de.baseRev as the revision the local edit started from;
+			// see flushDirtyEntry.
 			entry.SizeBytes = int64(len(de.data))
 			entry.UpdatedAt = de.modTime.UTC().Format(time.RFC3339)
 			fs.files[rel] = entry
@@ -436,9 +531,6 @@ func (fs *OpenDriveFS) applyEvents(ctx context.Context, events []client.DriveEve
 			if de, ok := fs.dirtyFiles[rel]; ok {
 				de.mu.Lock()
 				if !de.deleted && de.dirty {
-					if patched.Revision > de.baseRev {
-						de.baseRev = patched.Revision
-					}
 					patched.SizeBytes = int64(len(de.data))
 					patched.UpdatedAt = de.modTime.UTC().Format(time.RFC3339)
 				}
