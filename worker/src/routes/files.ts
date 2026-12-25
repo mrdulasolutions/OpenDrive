@@ -25,6 +25,7 @@ import {
 import { extractMarkdownView } from "../markdown-extract";
 import { makeConflictCopyPath, threeWayMerge } from "../merge";
 import { applyBudgetedText, extractOutline, fuzzyReplaceText } from "../outline";
+import { applySafeBlobHeaders } from "../safe-serve";
 import { scanForSecretsAndPii, type SecretFinding } from "../secrets-guard";
 import { removeDocumentFromSearch, runHybridSemanticSearch } from "../semantic-search";
 import {
@@ -1598,7 +1599,7 @@ fileRoutes.get("/:docId/content", async (c) => {
     if (!obj) return c.json({ error: "not_found", message: "Blob missing in R2." }, 404);
 
     const headers = new Headers();
-    headers.set("Content-Type", file.format);
+    applySafeBlobHeaders(headers, file.format, file.filename);
     headers.set("Accept-Ranges", "bytes");
     headers.set("ETag", `"${sha256}"`);
     headers.set("X-OpenDrive-Revision", String(revision));

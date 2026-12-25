@@ -64,20 +64,39 @@ publicAdminRoutes.post("/bootstrap", async (c) => {
   const { token, displayPrefix } = generateSecretToken("od_key");
   const keyHash = await sha256Hex(token);
 
-  await c.env.DB.batch([
+  // The COUNT check above is only a fast path: two concurrent bootstraps can
+  // both pass it. D1 runs a batch as one serialized transaction, so every
+  // insert is guarded to apply only while no other workspace exists. The
+  // batch that loses the race writes nothing and gets a 409.
+  const onlyOurs = "NOT EXISTS (SELECT 1 FROM workspaces WHERE id <> ?)";
+  const results = await c.env.DB.batch([
     c.env.DB.prepare(
-      "INSERT INTO organizations (id, name, slug, created_at) VALUES (?, ?, ?, ?)"
-    ).bind(orgId, orgName, slugify(orgName), now),
+      `INSERT INTO organizations (id, name, slug, created_at)
+       SELECT ?, ?, ?, ? WHERE ${onlyOurs}`
+    ).bind(orgId, orgName, slugify(orgName), now, wsId),
     c.env.DB.prepare(
-      "INSERT INTO workspaces (id, org_id, name, slug, default_drive_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).bind(wsId, orgId, wsName, slugify(wsName), driveId, now),
+      `INSERT INTO workspaces (id, org_id, name, slug, default_drive_id, created_at)
+       SELECT ?, ?, ?, ?, ?, ? WHERE ${onlyOurs} AND EXISTS (SELECT 1 FROM organizations WHERE id = ?)`
+    ).bind(wsId, orgId, wsName, slugify(wsName), driveId, now, wsId, orgId),
     c.env.DB.prepare(
-      "INSERT INTO drives (id, workspace_id, name, slug, description, is_default, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)"
-    ).bind(driveId, wsId, driveName, slugify(driveName), "Default shared drive for humans and AI agents", now),
+      `INSERT INTO drives (id, workspace_id, name, slug, description, is_default, created_at)
+       SELECT ?, ?, ?, ?, ?, 1, ? WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?)`
+    ).bind(driveId, wsId, driveName, slugify(driveName), "Default shared drive for humans and AI agents", now, wsId),
     c.env.DB.prepare(
-      "INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?, 'admin', ?)"
-    ).bind(keyId, wsId, keyName, displayPrefix, keyHash, now),
+      `INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, role, created_at)
+       SELECT ?, ?, ?, ?, ?, 'admin', ? WHERE EXISTS (SELECT 1 FROM workspaces WHERE id = ?)`
+    ).bind(keyId, wsId, keyName, displayPrefix, keyHash, now, wsId),
   ]);
+
+  if ((results[3]?.meta.changes ?? 0) !== 1) {
+    return c.json(
+      {
+        error: "already_bootstrapped",
+        message: "This OpenDrive instance is already initialized. Sign in with an existing API key.",
+      },
+      409
+    );
+  }
 
   return c.json(
     {
@@ -133,7 +152,8 @@ authedAdminRoutes.get("/audit", async (c) => {
   if (auth.tokenType !== "api_key") {
     return c.json({ error: "forbidden", message: "Sandbox tokens cannot view workspace audit logs." }, 403);
   }
-  const limit = Math.min(Math.max(Number(c.req.query("limit") || 50), 1), 200);
+  const parsedLimit = Math.floor(Number(c.req.query("limit") || 50));
+  const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 50;
   const rows = await c.env.DB.prepare(
     `SELECT id, workspace_id, drive_id, actor, token_type, action, resource_id, details_json, created_at
      FROM audit_events

@@ -12,6 +12,7 @@ import {
   postWriteIndexing,
   pruneRevisions,
 } from "../governance";
+import { applySafeBlobHeaders } from "../safe-serve";
 import {
   inferMimeAndBinary,
   normalizeFolderPrefix,
@@ -23,6 +24,24 @@ import {
 import { dispatchMatchingWebhooks } from "../webhooks";
 import type { AppBindings, AppContext, AppVariables } from "./helpers";
 import { recordAudit, resolveDrive } from "./helpers";
+
+const MAX_DROPBOX_RENAME_ATTEMPTS = 20;
+
+/**
+ * Candidate storage path for a dropbox upload: attempt 1 is the requested path,
+ * later attempts insert " (n)" before the extension ("a/report (2).pdf").
+ */
+export function dropboxCandidatePath(path: string, attempt: number | string): string {
+  if (attempt === 1) return path;
+  const slash = path.lastIndexOf("/");
+  const dir = slash === -1 ? "" : path.slice(0, slash + 1);
+  const name = path.slice(slash + 1);
+  const dot = name.lastIndexOf(".");
+  const hasExt = dot > 0;
+  const stem = hasExt ? name.slice(0, dot) : name;
+  const ext = hasExt ? name.slice(dot) : "";
+  return `${dir}${stem} (${attempt})${ext}`;
+}
 
 export const authedShareRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
 export const publicShareRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
@@ -409,15 +428,9 @@ publicShareRoutes.post("/:token/access", async (c) => {
     if (body.download) {
       const obj = await c.env.BLOBS.get(file.r2_key);
       if (!obj) return c.json({ error: "not_found", message: "File blob missing." }, 404);
-      const safeName = file.filename.replace(/["\r\n]/g, "_");
-      return new Response(obj.body, {
-        status: 200,
-        headers: {
-          "Content-Type": file.format,
-          "Content-Length": String(file.size_bytes),
-          "Content-Disposition": `attachment; filename="${safeName}"`,
-        },
-      });
+      const headers = new Headers({ "Content-Length": String(file.size_bytes) });
+      applySafeBlobHeaders(headers, file.format, file.filename, true);
+      return new Response(obj.body, { status: 200, headers });
     }
 
     let previewText: string | null = null;
@@ -536,16 +549,32 @@ publicShareRoutes.post("/:token/upload", async (c) => {
     return c.json({ error: "bad_request", message: "A valid filename is required." }, 400);
   }
 
-  const fullPath = share.folder_prefix ? `${share.folder_prefix}/${cleanRelPath}` : cleanRelPath;
-  if (isProtectedAgentFile(fullPath)) {
+  const requestedPath = share.folder_prefix ? `${share.folder_prefix}/${cleanRelPath}` : cleanRelPath;
+  if (isProtectedAgentFile(requestedPath)) {
     return c.json({ error: "protected_file", message: "Uploading protected agent instruction files is not allowed." }, 403);
   }
 
-  const existing = await c.env.DB.prepare(
-    "SELECT * FROM files WHERE drive_id = ? AND path = ? AND deleted_at IS NULL"
-  )
-    .bind(share.drive_id, fullPath)
-    .first<FileRecord>();
+  // A dropbox is write-only for anonymous visitors: never overwrite an existing
+  // file. If the name is taken, store the upload under "name (2).ext", etc.
+  let fullPath = "";
+  for (let attempt = 1; attempt <= MAX_DROPBOX_RENAME_ATTEMPTS + 1; attempt++) {
+    const candidate =
+      attempt <= MAX_DROPBOX_RENAME_ATTEMPTS
+        ? dropboxCandidatePath(requestedPath, attempt)
+        : dropboxCandidatePath(requestedPath, crypto.randomUUID().slice(0, 8));
+    const taken = await c.env.DB.prepare(
+      "SELECT 1 AS taken FROM files WHERE drive_id = ? AND path = ? AND deleted_at IS NULL"
+    )
+      .bind(share.drive_id, candidate)
+      .first<{ taken: number }>();
+    if (!taken) {
+      fullPath = candidate;
+      break;
+    }
+  }
+  if (!fullPath) {
+    return c.json({ error: "conflict", message: "A file with this name already exists." }, 409);
+  }
 
   const policy = await getDrivePolicy(c.env.DB, share.workspace_id, share.drive_id);
   const quota = await enforceDriveQuota(
@@ -553,7 +582,7 @@ publicShareRoutes.post("/:token/upload", async (c) => {
     share.drive_id,
     bytes.byteLength,
     policy,
-    existing?.size_bytes ?? 0
+    0
   );
   if (!quota.ok) {
     return c.json(
@@ -568,12 +597,12 @@ publicShareRoutes.post("/:token/upload", async (c) => {
   }
 
   const actor = `dropbox:${share.label || share.token_prefix}`;
-  const docId = existing?.document_id || `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const docId = `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const stub = c.env.DRIVE_COORDINATOR.getByName(share.drive_id);
   const claim = await stub.claimRevision({
     documentId: docId,
     allowStale: true,
-    knownRevision: existing?.revision ?? 0,
+    knownRevision: 0,
   });
   const rev = claim.nextRevision;
   const r2Key = `drives/${share.drive_id}/docs/${docId}/r${rev}`;
@@ -587,71 +616,44 @@ publicShareRoutes.post("/:token/upload", async (c) => {
     customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
   });
 
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `UPDATE files
-         SET format = ?, is_binary = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-         WHERE document_id = ?`
-      ).bind(format, isBinary ? 1 : 0, bytes.byteLength, rev, hash, r2Key, now, docId),
-      c.env.DB.prepare(
-        `INSERT INTO file_revisions
-         (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        docId,
-        share.drive_id,
-        rev,
-        bytes.byteLength,
-        hash,
-        r2Key,
-        actor,
-        email ? `dropbox upload by ${email}` : "dropbox upload",
-        now
-      ),
-      c.env.DB.prepare("UPDATE share_links SET use_count = use_count + 1 WHERE id = ?").bind(share.id),
-    ]);
-  } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO files
-         (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-      ).bind(
-        docId,
-        share.drive_id,
-        fullPath,
-        filename,
-        folderId,
-        format,
-        isBinary ? 1 : 0,
-        bytes.byteLength,
-        rev,
-        hash,
-        r2Key,
-        now,
-        now
-      ),
-      c.env.DB.prepare(
-        `INSERT INTO file_revisions
-         (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        docId,
-        share.drive_id,
-        rev,
-        bytes.byteLength,
-        hash,
-        r2Key,
-        actor,
-        email ? `dropbox upload by ${email}` : "dropbox upload",
-        now
-      ),
-      c.env.DB.prepare("UPDATE share_links SET use_count = use_count + 1 WHERE id = ?").bind(share.id),
-    ]);
-  }
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO files
+       (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+    ).bind(
+      docId,
+      share.drive_id,
+      fullPath,
+      filename,
+      folderId,
+      format,
+      isBinary ? 1 : 0,
+      bytes.byteLength,
+      rev,
+      hash,
+      r2Key,
+      now,
+      now
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO file_revisions
+       (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      docId,
+      share.drive_id,
+      rev,
+      bytes.byteLength,
+      hash,
+      r2Key,
+      actor,
+      email ? `dropbox upload by ${email}` : "dropbox upload",
+      now
+    ),
+    c.env.DB.prepare("UPDATE share_links SET use_count = use_count + 1 WHERE id = ?").bind(share.id),
+  ]);
 
   await stub.publishEvent({
     type: "file.created",

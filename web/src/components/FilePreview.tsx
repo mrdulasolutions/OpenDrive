@@ -811,7 +811,13 @@ export function FilePreview({
     setBlobUrl(null);
 
     api
-      .fetchRawBlobUrl(driveId, file.document_id, file.revision)
+      .fetchRawBlobUrl(
+        driveId,
+        file.document_id,
+        file.revision,
+        // Only rendered via <img>, where SVG script cannot run.
+        kind === "image" && /\.svg$/i.test(file.filename) ? "image/svg+xml" : undefined
+      )
       .then((url) => {
         if (cancelled) {
           URL.revokeObjectURL(url);

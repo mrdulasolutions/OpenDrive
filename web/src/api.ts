@@ -992,7 +992,13 @@ export class OpenDriveApi {
     );
   }
 
-  async fetchRawBlobUrl(driveId: string, docId: string, revision?: number): Promise<string> {
+  /**
+   * Fetches raw bytes into a blob: URL for in-page preview. The server serves
+   * active types (e.g. SVG/HTML) as application/octet-stream for safety;
+   * pass `previewMime` to re-type the blob when it is only rendered in a
+   * script-inert context such as <img>.
+   */
+  async fetchRawBlobUrl(driveId: string, docId: string, revision?: number, previewMime?: string): Promise<string> {
     const qs = new URLSearchParams({ raw: "1" });
     if (revision !== undefined) qs.set("revision", String(revision));
     const headers = new Headers();
@@ -1007,7 +1013,8 @@ export class OpenDriveApi {
       const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       throw new ApiError(res.status, data);
     }
-    const blob = await res.blob();
+    const fetched = await res.blob();
+    const blob = previewMime ? new Blob([fetched], { type: previewMime }) : fetched;
     return URL.createObjectURL(blob);
   }
 
