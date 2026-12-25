@@ -1,6 +1,8 @@
 # AI Agents, MCP Server, Fast Search & Python SDK
 
-OpenDrive is designed from the ground up to act as shared live working memory for AI coding agents and multi-agent swarms.
+OpenDrive gives your agents a shared drive. An agent on your laptop can write a plan, a cloud agent can use it to draft a report, and you can edit that report in your usual app. The files stay on the drive when a chat ends or a cloud job stops.
+
+[Try a handoff between two agents](../README.md#try-a-handoff) · [Mount a drive on your computer](DESKTOP-AND-CLI.md)
 
 ## Supported AI Clients (Zero-Install Cloud MCP)
 

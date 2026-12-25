@@ -1,98 +1,115 @@
 ![OpenDrive — One drive for your team and your AI agents.](docs/assets/opendrive-social.jpg)
 
-# Give your AI agent a folder for an hour
+# OpenDrive — a shared drive for AI agents
 
-**OpenDrive is an open-source cloud drive for teams that work with AI agents like Codex and Claude Code.** You host it in your own Cloudflare account and choose which files each agent can read or edit.
+**OpenDrive is a self-hosted, open-source alternative to [FlashDrive](https://flashdrive.com/).** Run it in your own Cloudflare account. Mount it on your computer and connect cloud agents over MCP. Your whole team works from the same files.
 
-When your team moves a launch date, your agent can find the old date in your drafts and suggest a correction. It can read the latest plan right where your team saved it, so you can skip the extra uploads.
+Ask Claude Code on your Mac to sort a week of bug reports into `bugs.md`. Ask Codex in a cloud sandbox to read that file and write `test-plan.md`. Your teammate opens the plan in Finder and adds a test you both missed.
+
+**The files outlast the chat.** Even after the sandbox shuts down, the next agent you connect can pick up where you left off.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mrdulasolutions/OpenDrive)
 
-[Try a sample task](#try-it-with-two-files) · [Connect an agent](docs/AI-AGENTS.md) · [Download for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) · [Read the setup guide](docs/SELF-HOSTING.md)
+[Try a handoff](#try-a-handoff) · [Connect an agent](docs/AI-AGENTS.md) · [Download for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) · [Set up your own drive](docs/SELF-HOSTING.md)
 
-## Who is OpenDrive for?
+## How to connect
 
-| If you… | Here’s a job for your agent |
+| Where you work | How to use the drive |
 | --- | --- |
-| Run a small team | Turn this week’s meeting notes into a list of tasks, with a name and a deadline for each one. |
-| Write or do research | Compare a draft with your sources and flag each claim that needs more proof. |
-| Build software | Find every file that uses an old name and prepare a set of changes for review. |
-| Work with several agents | Have one agent write a plan and another check it against the same project brief. |
+| **On your computer** | Mount OpenDrive on Mac, Windows, or Linux. Open files in your usual apps. A local agent can work in that same folder. |
+| **In the cloud** | Use MCP (Model Context Protocol) to let an agent search, read, and edit files from its own workspace, called a sandbox. It needs no desktop app. |
+| **In a script** | Use the [command line](docs/DESKTOP-AND-CLI.md), [Python](docs/AI-AGENTS.md#zero-dependency-python-sdk-sync--async), or the web API. One job can save results for the next job to read. |
+| **In a browser** | Use the web app to browse files, invite people, connect agents, and review changes. |
 
-## Try it with two files
+## Who is it for?
 
-A park team is about to send an invitation for the launch of a new trail map. See if your agent can catch the mistake before the invitation goes out.
+- **If you work with several agents**, keep your notes, plans, and instructions in one place. Switch models without pasting the last chat into the next one.
+- **If you run jobs in the cloud**, let each job write to the same project folder. Your files stay there when the cloud machines shut down.
+- **If you work on a team**, save a new price list or project brief once. Your teammates and their agents can all read the update.
 
-### 1. Create your drive
+## What happens when two agents edit the same file?
 
-You’ll need a GitHub account and a Cloudflare account with R2 file storage turned on.
+One agent fixes the title of a report while another adds a section. If both start from the same saved version, OpenDrive can merge edits to different lines of text. If they change the same line in different ways, it saves a conflict copy so you can compare both edits.
 
-1. Click **Deploy to Cloudflare** above and follow the steps to set up your copy.
-2. Open the link Cloudflare gives you, then name your team, workspace, and first drive.
-3. Click **Create my drive** and save your recovery card in a password manager. Anyone with this card can sign in as you.
-4. Open **Settings → Passkeys → Add passkey**. Follow the prompt to use Touch ID, a phone, or a FIDO2 security key like a YubiKey. Next time, choose **Sign in with a passkey**.
+## What else can you do?
 
-**Lost your device?** Choose **Use recovery card (.txt)** on the same site. Go to **Settings → Passkeys** to remove the lost key and add a new one. If an admin replaces your workspace key, save a new card and add your passkeys again.
+| What you can do | How it works |
+| --- | --- |
+| Follow work as it happens | See live changes in the web app. Open **Activity** to see who saved what. Connected drives pick up changes as they sync. |
+| Read part of a large file | The desktop drive fetches data in chunks as apps read it. An agent can also ask for just a few lines of text. |
+| Find an answer | Search by name or by words inside files. Agents can read text from PDFs, Word files, slides, and spreadsheets. |
+| Set limits for each agent | Give one agent permission to edit a folder and another permission to read it. Set an end time or cancel a pass early. |
+| Review or undo work | Compare past versions, set rules for edits, or take a snapshot of the drive before a big job. Deleted files stay in the trash for an hour by default. |
+| Work on code | With Cloudflare Artifacts, an agent can work in its own Git copy. Check its changes in **Agent PRs** before you merge them. |
 
-**Using a shared computer?** Leave **Keep me signed in** off. Click **Sign out** when you finish. This closes your session across browser tabs. Finder stays connected.
+[See the agent tools](docs/AI-AGENTS.md) · [Set folder rules](docs/SECURITY-AND-ADMIN.md) · [See how edits merge](docs/ARCHITECTURE.md#concurrency--data-safety)
 
-### 2. Add the sample files
+## Try a handoff
 
-1. Click **New file**, enter `Launch/team-notes.md`, and choose **Create file**. OpenDrive creates the `Launch` folder for you.
-2. Select **Edit**, paste the text from the [team notes](docs/examples/launch/team-notes.md), and click **Save**.
-3. Repeat those steps with `Launch/invite.md` and the [sample invitation](docs/examples/launch/invite.md).
+Ask one agent to write an invite. Change the plan yourself. Then ask a second agent to check the first agent’s work. You can also use two fresh chats in the same tool.
 
-### 3. Connect your agent
+### 1. Start a drive
 
-Open **Connect AI**, pick your tool, and choose **Safe pass**. Select **Read only**, set the time limit to **1h**, and enter `Launch` under **Limit to one folder**.
+If you already have a drive, skip to step 2. To host your own, you’ll need GitHub and a Cloudflare account with R2 storage turned on.
 
-Click **Mint pass & fill setup** and follow the instructions for your tool. Once it connects, ask your agent to compare the two files.
-
-> Read the files in my Launch folder. Which date did the team pick, and does the invite match? Name each file and suggest one sentence I can use to fix the invite.
+1. Click **Deploy to Cloudflare** above. Open the link Cloudflare gives you.
+2. Name your team, workspace, and first drive. Click **Create my drive**.
+3. Save your recovery card in a password manager. Anyone with the card can sign in as you.
 
 <details>
-<summary><strong>See the answer and check your agent’s work</strong></summary>
+<summary><strong>Set up a passkey or recover access</strong></summary>
 
-The team moved the launch to **May 16** in `team-notes.md`, but `invite.md` still says **May 9**. The time and place stayed the same.
+Go to **Settings → Passkeys → Add passkey**. Follow the prompt to use Touch ID, a phone, or a FIDO2 security key like a YubiKey.
+
+Lost a device? Choose **Use recovery card (.txt)** on the same site. In **Settings → Passkeys**, remove the lost key and add a new one. If an admin replaces your workspace key, save a fresh card and add your passkeys again.
+
+On a shared computer, leave **Keep me signed in** off. Click **Sign out** when you finish. This signs you out across browser tabs. Finder stays connected.
+
+</details>
+
+### 2. Ask the first agent to write a file
+
+Open **Connect AI** and pick your tool. Choose **Safe pass → Read & edit**. Enter `Launch` under **Limit to one folder**. Click **Mint pass & fill setup** and follow the steps for your tool.
+
+> Write a short invite for our trail map launch on May 9 at 10 a.m. at the visitor center. Save it to `Launch/invite.md` on OpenDrive.
+
+Open the [sample invite](docs/examples/launch/invite.md) to see what the file might look like.
+
+### 3. Change the plan
+
+Your team needs one more week. In the web app, click **New file**, enter `Launch/team-notes.md`, and click **Create file**. Choose **Edit**, paste the [meeting notes](docs/examples/launch/team-notes.md), and click **Save**.
+
+### 4. Ask a second agent to check the work
+
+Connect the second agent to the same drive and folder. This time, choose **Read only**. Start a fresh chat and give it just this prompt.
+
+> On OpenDrive, compare the invite with the team notes in `Launch`. What needs to change? Show me the line you would fix.
+
+<details>
+<summary><strong>Check the result</strong></summary>
+
+The new date is **May 16**. The time and place stay the same. The second agent can spot the change even though it never saw the first chat.
 
 ```diff
 - Join us on May 9 at 10 a.m. at the visitor center.
 + Join us on May 16 at 10 a.m. at the visitor center.
 ```
 
-With a read-only pass, the agent can suggest this edit but cannot change either file.
+Fix the date in the web app or on your mounted drive and save the invite. Ask the second agent to read the files again. This time the dates should match.
 
 </details>
 
-## How agents work with your team
+## Open the drive on your computer
 
-OpenDrive uses the **Model Context Protocol (MCP)**, a common way for AI tools to work with other apps. An agent can search for a phrase, read the lines around it, and save a new draft when you allow edits.
+**Mac** · [Download OpenDrive](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** in the web app. Look under **Locations** for your drive. The Mac app checks for updates each day and waits for you to eject all drives before it restarts.
 
-| What you want to do | How OpenDrive helps |
-| --- | --- |
-| Find a fact | Search by file name or by words inside a file. Agents can also read text from PDFs, Word documents, slides, and spreadsheets. |
-| Hand off a task | Leave a note on the **Blackboard** for the next agent, or open **Activity** to see who changed a file. |
-| Check edits before they go live | Set an approval rule for a folder. Open **Reviews & diffs** to compare the old and new lines before you accept or reject a change. |
-| Try a code change | With Cloudflare Artifacts, an agent can work in a separate Git copy. You can review its changes in **Agent PRs** before you merge them into your drive. |
-
-[Explore the agent tools and Python examples](docs/AI-AGENTS.md) · [Learn how to set folder rules](docs/SECURITY-AND-ADMIN.md)
-
-## What you control
-
-- **Choose when access ends.** Give each agent a separate pass for 1, 4, or 12 hours. You can cancel a pass early without changing your workspace key. Even with permission to edit, agents using a pass cannot change instruction files like `AGENTS.md`.
-- **Undo a mistake.** Compare past versions of a file or take a snapshot so you can restore the whole drive after a big change. By default, you have one hour to restore a file from **Recently deleted**.
-- **Share with a client.** Send a link that expires, or let a client upload files without seeing the rest of your drive.
-- **Plan your hosting costs.** Your Cloudflare bill depends on how much you store and how often you use the drive. Check the [storage rates](https://developers.cloudflare.com/r2/pricing/) and [app hosting plans](https://developers.cloudflare.com/workers/platform/pricing/) before you start.
-
-## Open your files on your computer
-
-**Mac** · [Download OpenDrive](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** in the web app to see your drive under **Locations**. The Mac app checks for updates each day and waits until you eject all drives before it restarts.
-
-**Windows and Linux** · Open **Mount drive** in the web app and pick your system. The [desktop guide](docs/DESKTOP-AND-CLI.md) also covers the command line.
+**Windows and Linux** · Open **Mount drive** in the web app and pick your system. See the [desktop guide](docs/DESKTOP-AND-CLI.md) for more setup options.
 
 ## Run your own copy
 
-Your web app updates separately from the Mac app. If you connected a GitHub fork to Cloudflare, choose **Sync fork → Update branch** on your fork to get the latest changes. Cloudflare then builds and publishes your copy.
+You control the code, the files, and who can use them. OpenDrive is an independent project under the [Apache 2.0 license](LICENSE). Cloudflare may charge for [storage](https://developers.cloudflare.com/r2/pricing/) and [running the app](https://developers.cloudflare.com/workers/platform/pricing/).
+
+If you connected a GitHub fork to Cloudflare, choose **Sync fork → Update branch** on your fork to update your web app. The Mac app updates on its own.
 
 [Run it locally](docs/SELF-HOSTING.md#3-local-development) · [How it works](docs/ARCHITECTURE.md) · [Report a bug](https://github.com/mrdulasolutions/OpenDrive/issues/new)
 

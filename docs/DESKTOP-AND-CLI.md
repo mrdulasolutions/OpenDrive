@@ -4,7 +4,7 @@
 
 On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
 
-Sign in to the HTTPS web console with a workspace key. Click **Open in Finder** in the file list. For read-only access choose **Mount drive → View only** first. Your browser may ask to open OpenDrive. On a self-hosted server, check the server address when the app asks for permission.
+Sign in to the HTTPS web console with a passkey, recovery card, or workspace key. Click **Open in Finder** in the file list. For read-only access choose **Mount drive → View only** first. Your browser may ask to open OpenDrive. On a self-hosted server, check the server address when the app asks for permission.
 
 The drive opens under **Locations**. Eject it there to disconnect. If your Mac hides network volumes, use **Go → Computer** in Finder. Opening an already mounted drive reuses it. Eject before switching access modes.
 
