@@ -50,6 +50,8 @@ import {
   IconChevronRight,
   IconClock,
   IconDownload,
+  IconEye,
+  IconEyeOff,
   IconFile,
   IconFolder,
   IconFolderSolid,
@@ -57,6 +59,7 @@ import {
   IconGitPR,
   IconHistory,
   IconLayers,
+  IconLogOut,
   IconMoon,
   IconPlus,
   IconSearch,
@@ -145,9 +148,16 @@ export function App() {
   );
   const [cmdOpen, setCmdOpen] = useState(false);
 
-  const [token, setToken] = useState<string>(() => localStorage.getItem("opendrive_token") || "");
+  const [token, setToken] = useState<string>(
+    () => localStorage.getItem("opendrive_token") || sessionStorage.getItem("opendrive_token") || ""
+  );
   const [bootstrapped, setBootstrapped] = useState<boolean | null>(null);
   const [authInput, setAuthInput] = useState("");
+  const [showAuthInput, setShowAuthInput] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const recoveryCardInputRef = useRef<HTMLInputElement | null>(null);
   const [setupForm, setSetupForm] = useState({
     org_name: "My Team",
     workspace_name: "Work",
@@ -320,7 +330,8 @@ export function App() {
       if (err instanceof ApiError && err.status === 401) {
         setToken("");
         localStorage.removeItem("opendrive_token");
-        notify("error", "That key didn't work. Please double-check and try again.");
+        sessionStorage.removeItem("opendrive_token");
+        notify("error", "That key didn't work or expired. Please sign in again.");
       }
     }
   }, [api, token, activeDriveId, notify]);
@@ -704,22 +715,141 @@ export function App() {
     }
   };
 
-  const handleSignIn = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authInput.trim()) return;
-    localStorage.setItem("opendrive_token", authInput.trim());
-    setToken(authInput.trim());
-    setAuthInput("");
+  const persistSessionToken = useCallback((secret: string, remember: boolean) => {
+    if (remember) {
+      localStorage.setItem("opendrive_token", secret);
+      sessionStorage.removeItem("opendrive_token");
+    } else {
+      sessionStorage.setItem("opendrive_token", secret);
+      localStorage.removeItem("opendrive_token");
+    }
+    setToken(secret);
+  }, []);
+
+  const verifyAndSignIn = async (rawSecret: string, remember: boolean) => {
+    const candidate = rawSecret.trim();
+    if (!candidate) return;
+    setSigningIn(true);
+    setSignInError(null);
+    try {
+      const checkApi = new OpenDriveApi("", candidate);
+      const ws = await checkApi.workspace();
+      persistSessionToken(candidate, remember);
+      setAuthInput("");
+      setShowAuthInput(false);
+      setView("files");
+      notify(
+        "success",
+        `Signed in to ${ws.workspace.name}${remember ? "." : " (this tab only — closes cleanly when you exit)."}`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setSignInError(
+          "That key or pass wasn't accepted. Double-check for typos, load your Recovery Card (.txt), or ask your admin for a fresh key."
+        );
+      } else {
+        setSignInError(err instanceof Error ? err.message : "Could not reach OpenDrive to verify your key.");
+      }
+    } finally {
+      setSigningIn(false);
+    }
   };
 
-  const handleSignOut = () => {
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await verifyAndSignIn(authInput, rememberDevice);
+  };
+
+  const handleRecoveryCardFile = async (file: File) => {
+    setSignInError(null);
+    try {
+      const text = await file.text();
+      const match = text.match(/\b(od_(?:key|sbx)_[A-Za-z0-9_-]{12,})\b/);
+      if (!match) {
+        setSignInError(
+          "Couldn't find an OpenDrive key (od_key_... or od_sbx_...) inside that file. Make sure you picked your opendrive-recovery-card.txt file."
+        );
+        return;
+      }
+      setAuthInput(match[1]);
+      await verifyAndSignIn(match[1], rememberDevice);
+    } catch {
+      setSignInError("Could not read that file. Try pasting your key directly instead.");
+    }
+  };
+
+  const handleDownloadRecoveryCard = useCallback(() => {
+    const cleanOrigin = window.location.origin.replace(/\/+$/, "");
+    const wsName = workspaceInfo?.name || "OpenDrive";
+    const drvName = drives.find((d) => d.id === activeDriveId)?.name || drives[0]?.name || "Shared";
+    const content = [
+      "============================================================",
+      "OPENDRIVE RECOVERY CARD — KEEP IN YOUR PASSWORD MANAGER",
+      "============================================================",
+      `Workspace:     ${wsName}`,
+      `Default Drive: ${drvName}`,
+      `Console URL:   ${cleanOrigin}`,
+      `Admin API Key: ${token}`,
+      `Saved At:      ${new Date().toISOString()}`,
+      "",
+      "Sign Back In Online:",
+      `  1. Open ${cleanOrigin}`,
+      "  2. Click 'Load Recovery Card (.txt)' (or paste the key above).",
+      "",
+      "Quick CLI Sign-In:",
+      `  opendrive auth login --url "${cleanOrigin}" --key "${token}"`,
+      "",
+      "Security Tip:",
+      "  Never commit this file to Git. Store it in 1Password, Apple Passwords,",
+      "  or Bitwarden, then delete it from your Downloads folder.",
+      "============================================================",
+      "",
+    ].join("\n");
+
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `opendrive-recovery-card-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "workspace"}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    notify("success", "Recovery card downloaded. Store it in your password manager to sign back in anytime.");
+  }, [activeDriveId, drives, notify, token, workspaceInfo?.name]);
+
+  const handleSignOut = useCallback(() => {
     localStorage.removeItem("opendrive_token");
+    sessionStorage.removeItem("opendrive_token");
+    try {
+      wsRef.current?.close();
+      wsRef.current = null;
+    } catch {
+      // ignore close errors
+    }
+    setWsConnected(false);
     setToken("");
     setWorkspaceInfo(null);
     setDrives([]);
+    setActiveDriveId("");
+    setFiles([]);
+    setTrashFiles([]);
     setSelectedFile(null);
+    setEditorText("");
+    setRevisions([]);
+    setLeases([]);
+    setPresence([]);
+    setEvents([]);
+    setGrepMatches(null);
+    setSemanticHits(null);
+    setFuzzyHits(null);
+    setSearchQuery("");
     setBootstrapSecret(null);
-  };
+    setAuthInput("");
+    setSignInError(null);
+    setMobileNavOpen(false);
+    notify("success", "Signed out cleanly — your key was removed from this browser.");
+  }, [notify]);
 
   const openSettings = (tab: SettingsTab = "general") => {
     setSettingsTab(tab);
@@ -845,25 +975,100 @@ export function App() {
           ) : (
             <>
               <div className="setup-intro">
-                <h1>Sign in to OpenDrive</h1>
-                <p>Paste your workspace key or temporary pass to open your files.</p>
+                <h1>Sign in to {branding.brand_name}</h1>
+                <p>Paste your workspace key, load your saved Recovery Card, or use a temporary pass from your team.</p>
               </div>
+
+              {signInError && <div className="alert alert-error">{signInError}</div>}
+
               <form onSubmit={handleSignIn} className="stack-form">
                 <label className="field">
-                  <span>Workspace key</span>
-                  <input
-                    type="password"
-                    placeholder="od_key_..."
-                    value={authInput}
-                    onChange={(e) => setAuthInput(e.target.value)}
-                    autoFocus
-                    required
-                  />
+                  <span>Workspace key or temporary pass</span>
+                  <div className="auth-input-wrap">
+                    <input
+                      type={showAuthInput ? "text" : "password"}
+                      placeholder="od_key_... or od_sbx_..."
+                      value={authInput}
+                      onChange={(e) => {
+                        setAuthInput(e.target.value);
+                        if (signInError) setSignInError(null);
+                      }}
+                      autoComplete="current-password"
+                      autoFocus
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn auth-eye-btn"
+                      title={showAuthInput ? "Hide key" : "Show key"}
+                      aria-label={showAuthInput ? "Hide key" : "Show key"}
+                      onClick={() => setShowAuthInput((v) => !v)}
+                    >
+                      {showAuthInput ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+                    </button>
+                  </div>
                 </label>
-                <button type="submit" className="btn btn-primary btn-lg">
-                  Open my files
+
+                <label className="toggle-inline" style={{ alignItems: "flex-start" }}>
+                  <input
+                    type="checkbox"
+                    checked={rememberDevice}
+                    onChange={(e) => setRememberDevice(e.target.checked)}
+                    style={{ marginTop: "0.2rem" }}
+                  />
+                  <span>
+                    <strong>Keep me signed in on this browser</strong>
+                    <span className="muted" style={{ display: "block", fontSize: 12, marginTop: "0.1rem" }}>
+                      Uncheck on shared or public computers — closing this tab automatically signs you out.
+                    </span>
+                  </span>
+                </label>
+
+                <button type="submit" className="btn btn-primary btn-lg" disabled={signingIn || !authInput.trim()}>
+                  {signingIn ? "Checking key…" : "Open my files"}
                 </button>
               </form>
+
+              <div className="auth-divider">
+                <span>or</span>
+              </div>
+
+              <input
+                ref={recoveryCardInputRef}
+                type="file"
+                accept=".txt,text/plain"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleRecoveryCardFile(f);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-lg"
+                style={{ width: "100%" }}
+                disabled={signingIn}
+                onClick={() => recoveryCardInputRef.current?.click()}
+              >
+                <IconUpload size={15} />
+                <span>Sign in with Recovery Card (.txt)</span>
+              </button>
+
+              <div className="auth-help-box">
+                <strong>Where do I find my key?</strong>
+                <ul>
+                  <li>
+                    <strong>Your Recovery Card:</strong> Load the <code>opendrive-recovery-card.txt</code> file you downloaded during first setup (read locally in your browser, never uploaded).
+                  </li>
+                  <li>
+                    <strong>Invited by a teammate?</strong> Click the invite link they shared with you to sign in automatically.
+                  </li>
+                  <li>
+                    <strong>Lost your key?</strong> Ask a workspace admin to mint you a new key under <em>Settings → Keys</em>, or rotate keys in Cloudflare.
+                  </li>
+                </ul>
+              </div>
             </>
           )}
         </div>
@@ -915,6 +1120,7 @@ export function App() {
           else setView(target);
         }}
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+        onSignOut={handleSignOut}
       />
 
       {/* Mobile / Tablet Slide-Over Backdrop */}
@@ -1193,7 +1399,7 @@ export function App() {
           </button>
         </div>
 
-        {/* Lower-left utility anchor: Settings + Live status + Quick theme toggle */}
+        {/* Lower-left utility anchor: Settings + Sign out + Live status + Quick theme toggle */}
         <div className="nav-footer">
           <button
             type="button"
@@ -1202,10 +1408,20 @@ export function App() {
             onClick={() => openSettings("general")}
           >
             <IconSettings size={16} />
-            {!sidebarCollapsed && <span>Settings</span>}
+            {(!sidebarCollapsed || mobileNavOpen) && <span>Settings</span>}
           </button>
 
-          {!sidebarCollapsed && (
+          <button
+            type="button"
+            title="Sign out cleanly from this browser"
+            className="nav-item nav-signout-btn"
+            onClick={handleSignOut}
+          >
+            <IconLogOut size={16} />
+            {(!sidebarCollapsed || mobileNavOpen) && <span>Sign out</span>}
+          </button>
+
+          {(!sidebarCollapsed || mobileNavOpen) && (
             <div className="nav-footer-row">
               <button
                 type="button"
@@ -2426,6 +2642,7 @@ export function App() {
                 return null;
               }
             }}
+            onDownloadRecoveryCard={handleDownloadRecoveryCard}
             onSignOut={handleSignOut}
           />
         )}

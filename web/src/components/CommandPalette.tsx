@@ -10,6 +10,7 @@ import {
   IconHistory,
   IconKey,
   IconLayers,
+  IconLogOut,
   IconMoon,
   IconPlus,
   IconSearch,
@@ -61,6 +62,7 @@ interface CommandPaletteProps {
   onNewFile: () => void;
   onNavigate: (target: CommandPaletteTarget) => void;
   onToggleTheme: () => void;
+  onSignOut?: () => void;
 }
 
 export function CommandPalette({
@@ -74,6 +76,7 @@ export function CommandPalette({
   onNewFile,
   onNavigate,
   onToggleTheme,
+  onSignOut,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -266,6 +269,21 @@ export function CommandPalette({
           onToggleTheme();
         },
       },
+      ...(onSignOut
+        ? [
+            {
+              id: "sign-out",
+              group: "Account",
+              label: "Sign out securely from this browser",
+              keywords: "logout log out signout sign out exit lock switch account",
+              icon: <IconLogOut size={15} />,
+              onSelect: () => {
+                onClose();
+                onSignOut();
+              },
+            },
+          ]
+        : []),
     ];
 
     const driveItems: CommandItem[] = drives.map((d) => ({

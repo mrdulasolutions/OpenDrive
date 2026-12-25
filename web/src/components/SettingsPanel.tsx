@@ -122,6 +122,7 @@ interface SettingsPanelProps {
     revokedPasses: number;
     rotatedProxySecret: string | null;
   } | null>;
+  onDownloadRecoveryCard?: () => void;
   onSignOut: () => void;
 }
 
@@ -1383,16 +1384,27 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
             </div>
 
             <div className="surface-card">
-              <div className="card-head">
+              <div className="card-head" style={{ flexWrap: "wrap", gap: "0.75rem" }}>
                 <div>
                   <h3>Sign out of this browser</h3>
                   <p className="muted">
-                    Removes your saved workspace key from this browser. Your files and keys stay untouched.
+                    Wipes your saved key from this browser and closes live sync. Save your Recovery Card first if you haven&apos;t backed up your key yet — you&apos;ll need it to sign back in.
                   </p>
                 </div>
-                <button type="button" className="btn btn-danger-soft btn-md" onClick={props.onSignOut}>
-                  Sign out
-                </button>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                  {props.onDownloadRecoveryCard && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-md"
+                      onClick={props.onDownloadRecoveryCard}
+                    >
+                      Save recovery card (.txt)
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-danger-soft btn-md" onClick={props.onSignOut}>
+                    Sign out
+                  </button>
+                </div>
               </div>
             </div>
           </div>

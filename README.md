@@ -13,7 +13,7 @@ OpenDrive is like Google Drive or Dropbox — except **you own it**, it runs on 
 1. **Click "Deploy to Cloudflare" above.**
    Cloudflare sets up your private drive for you in about a minute. *(Tip: make sure R2 storage is turned on once in your Cloudflare dashboard — it includes 10 GB free.)*
 2. **Open your new link and click "Create my drive."**
-   Give your team and your first folder a name, then click **Save recovery card** so you never lose your key.
+   Give your team and your first folder a name, then click **Save recovery card** so you can sign back in on any device in 1 click. *(Click **Sign out** in the lower-left sidebar anytime to wipe your key cleanly from a browser; uncheck "Keep me signed in" on shared computers.)*
 3. **Drop in a file — or click "Connect AI."**
    Drag files straight into your browser, pin your drive to Mac Finder or Windows File Explorer, or hook up your favorite AI tool in one click.
 

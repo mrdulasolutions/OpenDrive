@@ -709,6 +709,24 @@ input:focus, select:focus {
   color: var(--danger-text);
 }
 
+.alert-success {
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-border, #86efac);
+  color: var(--ok-text);
+}
+
+.alert-warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border, #fcd34d);
+  color: var(--warn-text);
+}
+
+.alert-info {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text);
+}
+
 /* Files Workspace */
 .files-workspace {
   flex: 1;
@@ -3463,4 +3481,65 @@ input:focus, select:focus {
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+/* Sign out & Sign-in Recovery Card UX */
+.nav-signout-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.auth-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-input-wrap input {
+  width: 100%;
+  padding-right: 2.5rem;
+}
+
+.auth-eye-btn {
+  position: absolute;
+  right: 0.4rem;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0.1rem 0;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.auth-help-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.8rem 0.95rem;
+  font-size: 12.5px;
+  color: var(--text-soft);
+  line-height: 1.5;
+}
+
+.auth-help-box strong {
+  color: var(--text);
+}
+
+.auth-help-box ul {
+  margin: 0.4rem 0 0 1.1rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
 }
