@@ -10,6 +10,7 @@ import { authedBrandingRoutes, publicBrandingRoutes } from "./routes/branding";
 import { driveRoutes } from "./routes/drives";
 import { featureRoutes } from "./routes/features";
 import { fileRoutes } from "./routes/files";
+import { finderRoutes, claimFinder } from "./routes/finder";
 import type { AppBindings, AppVariables } from "./routes/helpers";
 import { memberRoutes, publicInviteRoutes } from "./routes/members";
 import { networkRoutes } from "./routes/network";
@@ -107,6 +108,7 @@ app.route("/s", publicShareRoutes);
 app.route("/v1", publicAdminRoutes);
 app.route("/v1", publicBrandingRoutes);
 app.route("/v1", publicInviteRoutes);
+app.post("/v1/finder/claim", claimFinder);
 
 // Remote Streamable HTTP MCP endpoint
 registerMcpEndpoint(app);
@@ -130,6 +132,7 @@ app.use("/v1/*", async (c, next) => {
 });
 
 app.route("/v1", authedAdminRoutes);
+app.route("/v1/finder", finderRoutes);
 app.route("/v1", authedBrandingRoutes);
 app.route("/v1", featureRoutes);
 app.route("/v1", authedShareRoutes);

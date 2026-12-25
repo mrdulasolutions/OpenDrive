@@ -1,5 +1,19 @@
 # Desktop Mounting, Tray Companion & Go CLI
 
+## Open in Finder
+
+On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.0/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
+
+Sign in to the HTTPS web console with a workspace key. Click **Open in Finder** in the file list. For read-only access choose **Mount drive → View only** first. Your browser may ask to open OpenDrive. On a self-hosted server, check the server address when the app asks for permission.
+
+The drive opens under **Locations**. Eject it there to disconnect. If your Mac hides network volumes, use **Go → Computer** in Finder. Opening an already mounted drive reuses it. Eject before switching access modes.
+
+Each single-use link expires after two minutes. The app exchanges it for a drive-scoped pass that lasts up to 12 hours and follows the workspace's sandbox file protections. The workspace key stays in the console. On eject the app asks the server to revoke the pass. Click **Open in Finder** again to reconnect. The CLI remains optional.
+
+### Build the Mac app
+
+With Xcode and Go installed, run `bash cli/macos/build.sh`. For distribution set `SIGN_IDENTITY` to the Developer ID Application identity and `NOTARY_PROFILE` to the Keychain profile for Apple's notary service. Optionally set `OPENDRIVE_ORIGIN` to an HTTPS origin trusted by that distribution. The script builds a universal app, verifies both architectures and creates a distribution ZIP after notarization.
+
 The single-binary Go CLI (`cli/`) provides native local mounting with **zero kernel drivers** (no macFUSE on macOS, no WinFsp on Windows), a menu-bar/system-tray companion with an offline write queue, a local stdio MCP server, and full command-line control.
 
 ## Install or update the CLI
@@ -50,7 +64,7 @@ opendrive.exe mount default --at O: --open
 opendrive.exe unmount O:
 ```
 
-> **Tip:** Open **Mount drive** in the Web Console to copy the pre-filled 1-time install + connect command for Mac or Windows (zero unsigned `.command`/`.bat` downloads or macOS Gatekeeper popups).
+> **Tip** · For Windows and Linux, **Mount drive** includes CLI setup instructions.
 
 ## Menu-Bar / System-Tray Companion & Offline Write Queue
 

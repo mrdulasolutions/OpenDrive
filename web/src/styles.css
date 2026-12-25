@@ -1256,244 +1256,74 @@ input:focus, select:focus {
   margin-top: 2px;
 }
 
-/* Mac Finder Visual Guide */
-.finder-hero-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 1.4rem;
-  box-shadow: var(--shadow-sm);
-  display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 1.5rem;
-  align-items: center;
+/* Mount drive */
+.mount-page {
+  max-width: 860px;
 }
 
-.finder-mockup {
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-}
-
-.finder-titlebar {
-  height: 34px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
-  padding: 0 0.75rem;
+.mount-page .segmented button,
+.mount-drive, .mount-action, .mount-download, .mount-result {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.65rem;
 }
 
-.finder-dots {
-  display: flex;
-  gap: 6px;
-}
-
-.finder-dots span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
-.dot-red { background: #ff5f56; }
-.dot-yellow { background: #ffbd2e; }
-.dot-green { background: #27c93f; }
-
-.finder-title-text {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.finder-title-spacer {
-  width: 42px;
-}
-
-.finder-body {
-  display: grid;
-  grid-template-columns: 186px minmax(0, 1fr);
-  min-height: 225px;
-}
-
-.finder-sidebar {
-  background: var(--surface-subtle);
-  border-right: 1px solid var(--border);
-  padding: 0.65rem 0.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.finder-section-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--muted);
-  padding: 0.2rem 0.45rem;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.finder-nav-row {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.3rem 0.5rem;
-  border-radius: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.finder-nav-icon {
-  font-size: 12px;
-  width: 15px;
-  text-align: center;
-}
-
-.finder-nav-pinned {
-  margin-top: 3px;
-  background: var(--accent-soft);
-  border: 1.5px solid var(--accent);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.finder-blue-folder {
-  color: #3b82f6;
-  flex-shrink: 0;
-}
-
-.finder-pinned-badge {
-  margin-left: auto;
-  font-size: 10px;
-  font-weight: 700;
-  background: var(--accent);
-  color: #fff;
-  padding: 0.08rem 0.38rem;
-  border-radius: 999px;
-}
-
-.finder-canvas {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.mount-page .segmented button {
   justify-content: center;
-  padding: 1.25rem;
-  gap: 0.9rem;
-  background: var(--surface);
+  white-space: nowrap;
+  min-height: 32px;
 }
 
-.finder-selected-folder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.3rem;
+.mount-page .segmented button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.finder-big-folder {
-  padding: 0.45rem 0.7rem;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-}
-
-.finder-selected-label {
-  background: var(--accent);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 0.14rem 0.55rem;
-  border-radius: 5px;
-}
-
-.finder-callout {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 12px;
-  color: var(--muted);
-  max-width: 240px;
-}
-
-.finder-shortcut-row {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.finder-hero-options {
-  display: flex;
-  flex-direction: column;
-  gap: 0.9rem;
-}
-
-.finder-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  align-self: flex-start;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 0.25rem 0.6rem;
-  border-radius: 999px;
-}
-
-/* Steps */
-.steps-grid {
-  display: flex;
-  flex-direction: column;
+.mount-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 1rem;
 }
 
-.step-card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 1.25rem 1.4rem;
-  box-shadow: var(--shadow-sm);
-  display: flex;
-  gap: 1rem;
-  align-items: flex-start;
-}
-
-.step-number {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-  font-size: 13.5px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.step-content {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-}
-
-.step-head {
-  display: flex;
-  align-items: center;
+.mount-fields label { min-width: 0; }
+.mount-fields select { min-height: 38px; }
+.mount-page .mount-card { gap: 1.2rem; }
+.mount-card details summary { cursor: pointer; }
+.mount-action {
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
   justify-content: space-between;
-  gap: 0.75rem;
   flex-wrap: wrap;
 }
-
-.step-content h3 {
-  font-size: 16px;
+.mount-action .btn { padding: 0.72rem 1.2rem; }
+.mount-drive, .mount-drive > div { min-width: 0; }
+.mount-drive strong { font-size: 16px; display: block; }
+.mount-drive svg, .mount-result svg { flex-shrink: 0; }
+.mount-drive span, .mount-card .muted, .mount-download p {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.mount-download {
+  gap: 0.85rem;
+  padding: 0 0.4rem;
+}
+.mount-download > div { flex: 1; }
+.mount-download a { text-decoration: none; }
+.mount-result {
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  padding: 0.7rem 0.85rem;
+}
+.mount-result.done { color: var(--ok-text); background: var(--ok-bg); }
+.mount-result.error { color: var(--danger-text); background: var(--danger-bg); }
+.finder-quick-open { margin-left: auto; }
+@media (max-width: 670px) {
+  .mount-fields { grid-template-columns: 1fr; }
+  .mount-action .btn, .mount-download a { width: 100%; }
+  .mount-download { flex-wrap: wrap; }
+  .mount-download > div { min-width: 70%; }
+  .mount-page .segmented button { gap: 0.35rem; padding: 0.35rem 0.45rem; }
+  .mount-page .page-header .segmented { max-width: 100%; flex-wrap: wrap; }
 }
 
 .command-label {
@@ -1530,48 +1360,6 @@ input:focus, select:focus {
   white-space: nowrap;
   min-width: 0;
   flex: 1;
-}
-
-.two-ways {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0.85rem;
-  margin-top: 0.25rem;
-  min-width: 0;
-}
-
-.way-box {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 0.95rem 1.05rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.way-tag {
-  align-self: flex-start;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  padding: 0.12rem 0.48rem;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
-}
-
-.way-tag-soft {
-  background: var(--surface);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-strong);
-}
-
-.way-box h4 {
-  font-size: 14.5px;
 }
 
 .plain-list {
@@ -1831,11 +1619,6 @@ input:focus, select:focus {
   justify-content: space-between;
   gap: 0.75rem;
   flex-wrap: wrap;
-}
-
-.finder-blue-icon {
-  color: #3b82f6;
-  flex-shrink: 0;
 }
 
 /* Split-Pane Settings Layout */
@@ -2175,128 +1958,6 @@ input:focus, select:focus {
   font-size: 13px;
 }
 
-/* OS Switcher + Windows 11 File Explorer Mockup */
-.os-tabs-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.65rem;
-}
-
-.os-tab-card {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.75rem 0.9rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-
-.os-tab-card:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
-}
-
-.os-tab-card.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.os-tab-card strong {
-  display: block;
-  font-size: 13.5px;
-  line-height: 1.2;
-}
-
-.os-tab-card span {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.win-titlebar {
-  height: 36px;
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
-  padding: 0 0.65rem;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-}
-
-.win-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.32rem 0.75rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-bottom: none;
-  border-radius: 7px 7px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.win-controls {
-  display: flex;
-  gap: 0.8rem;
-  font-size: 11px;
-  color: var(--muted);
-  padding-bottom: 0.5rem;
-}
-
-.win-accent-icon {
-  color: #0078d4;
-  flex-shrink: 0;
-}
-
-.win-drive-tile {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.75rem 0.95rem;
-  background: var(--accent-soft);
-  border: 1.5px solid var(--accent);
-  border-radius: 9px;
-  width: 100%;
-  max-width: 240px;
-}
-
-.win-drive-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  font-size: 12.5px;
-}
-
-.win-drive-bar {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.win-drive-bar span {
-  display: block;
-  width: 28%;
-  height: 100%;
-  background: #0078d4;
-}
-
-.win-context-chip {
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 0.4rem 0.65rem;
-  text-align: center;
-}
-
 /* Emergency Re-Secure & Key Rotation */
 .resecure-grid {
   display: grid;
@@ -2457,8 +2118,6 @@ input:focus, select:focus {
   .files-workspace {
     grid-template-columns: 1fr;
   }
-  .finder-hero-card,
-  .two-ways,
   .form-row-2 {
     grid-template-columns: 1fr;
   }

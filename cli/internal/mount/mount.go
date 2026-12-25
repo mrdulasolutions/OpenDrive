@@ -30,7 +30,11 @@ type Options struct {
 	Port         int
 	NoOSMount    bool
 	OpenInFinder bool
-	Protocol     string // "auto" (default: webdav on Windows, nfs on macOS/Linux), "nfs", or "webdav"
+	// Mounted runs after the OS has attached and registered the volume.
+	Mounted func(string)
+	// Detached signals an external eject. Never unmount a replacement volume.
+	Detached <-chan struct{}
+	Protocol string // "auto" (default: webdav on Windows, nfs on macOS/Linux), "nfs", or "webdav"
 }
 
 func isWindowsDriveLetter(p string) bool {
@@ -124,16 +128,20 @@ func Run(ctx context.Context, api *client.Client, opts Options) error {
 			return fmt.Errorf("%s server listening on 127.0.0.1:%d, but OS mount failed: %w\nTip: you can mount manually or run with --no-os-mount", strings.ToUpper(proto), port, err)
 		}
 		_ = config.RegisterMount(config.MountRecord{
-			MountPath: mountTarget,
-			Drive:     opts.DriveID,
-			BaseURL:   api.BaseURL,
-			Port:      port,
-			PID:       os.Getpid(),
-			ReadOnly:  opts.ReadOnly,
-			CacheDir:  cacheDir,
-			StartedAt: time.Now(),
+			MountPath:     mountTarget,
+			Drive:         opts.DriveID,
+			BaseURL:       api.BaseURL,
+			Port:          port,
+			PID:           os.Getpid(),
+			SharedProcess: opts.Detached != nil,
+			ReadOnly:      opts.ReadOnly,
+			CacheDir:      cacheDir,
+			StartedAt:     time.Now(),
 		})
 		fmt.Printf("Mounted drive '%s' at %s (%s loopback 127.0.0.1:%d, read_only=%v)\n", opts.DriveID, mountTarget, strings.ToUpper(proto), port, opts.ReadOnly)
+		if opts.Mounted != nil {
+			opts.Mounted(mountTarget)
+		}
 		if opts.OpenInFinder {
 			if runtime.GOOS == "darwin" {
 				_ = exec.Command("open", "-R", mountTarget).Start()
@@ -150,10 +158,14 @@ func Run(ctx context.Context, api *client.Client, opts Options) error {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
+	detached := false
 	select {
 	case <-ctx.Done():
 	case <-sigCh:
+	case <-opts.Detached:
+		detached = true
 	case serveErr := <-errCh:
 		if serveErr != nil {
 			return serveErr
@@ -166,8 +178,10 @@ func Run(ctx context.Context, api *client.Client, opts Options) error {
 		_ = httpSrv.Shutdown(shutCtx)
 	}
 	if !opts.NoOSMount {
-		_ = osUnmount(mountTarget, false)
-		_ = config.UnregisterMount(mountTarget)
+		if !detached {
+			_ = osUnmount(mountTarget, false)
+		}
+		_ = config.UnregisterMountIfOwner(mountTarget, os.Getpid(), port)
 	}
 	return nil
 }
@@ -264,7 +278,7 @@ func Unmount(mountPath string, force bool) error {
 		return err
 	}
 
-	if matched != nil && matched.PID > 0 && matched.PID != os.Getpid() {
+	if matched != nil && !matched.SharedProcess && matched.PID > 0 && matched.PID != os.Getpid() {
 		if proc, err := os.FindProcess(matched.PID); err == nil {
 			if runtime.GOOS == "windows" {
 				_ = proc.Kill()

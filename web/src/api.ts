@@ -517,6 +517,18 @@ export class OpenDriveApi {
     return this.request<{ service: string; version: string; bootstrapped: boolean }>("/v1/status");
   }
 
+  requestFinder(driveId: string, readOnly: boolean, signal: AbortSignal) {
+    return this.request<{ id: string; ticket: string }>("/v1/finder", {
+      method: "POST", signal, body: JSON.stringify({ drive_id: driveId, read_only: readOnly }),
+    });
+  }
+
+  finderStatus(id: string, signal: AbortSignal) {
+    return this.request<{ state: string }>(`/v1/finder/${encodeURIComponent(id)}`, {
+      signal, cache: "no-store",
+    });
+  }
+
   bootstrap(body: { org_name: string; workspace_name: string; drive_name: string }) {
     return this.request<{
       organization: { id: string; name: string };

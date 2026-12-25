@@ -357,6 +357,17 @@ const SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_proposals_ws ON artifact_proposals(workspace_id, status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_artifact_proposals_fork ON artifact_proposals(fork_repo)`,
+  `CREATE TABLE IF NOT EXISTS finder_requests (
+    id TEXT PRIMARY KEY,
+    ticket_hash TEXT UNIQUE NOT NULL,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+    access TEXT NOT NULL CHECK(access IN ('read', 'read_write')),
+    state TEXT NOT NULL DEFAULT 'pending',
+    expires_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_finder_expires ON finder_requests(expires_at)`,
 ];
 
 let schemaReadyPromise: Promise<void> | null = null;
@@ -366,11 +377,11 @@ async function runSchemaBootstrap(db: D1Database): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM sqlite_master
-       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals')`
+       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests')`
     )
     .first<{ cnt: number }>();
 
-  if (existing && existing.cnt >= 4) {
+  if (existing && existing.cnt >= 5) {
     return;
   }
 

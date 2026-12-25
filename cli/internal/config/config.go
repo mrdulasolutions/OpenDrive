@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -15,14 +16,15 @@ type Config struct {
 }
 
 type MountRecord struct {
-	MountPath string    `json:"mount_path"`
-	Drive     string    `json:"drive"`
-	BaseURL   string    `json:"base_url"`
-	Port      int       `json:"port"`
-	PID       int       `json:"pid"`
-	ReadOnly  bool      `json:"read_only"`
-	CacheDir  string    `json:"cache_dir"`
-	StartedAt time.Time `json:"started_at"`
+	MountPath     string    `json:"mount_path"`
+	Drive         string    `json:"drive"`
+	BaseURL       string    `json:"base_url"`
+	Port          int       `json:"port"`
+	PID           int       `json:"pid"`
+	SharedProcess bool      `json:"shared_process,omitempty"`
+	ReadOnly      bool      `json:"read_only"`
+	CacheDir      string    `json:"cache_dir"`
+	StartedAt     time.Time `json:"started_at"`
 }
 
 func ConfigDir() (string, error) {
@@ -157,7 +159,11 @@ func SaveMounts(records []MountRecord) error {
 	return os.WriteFile(p, data, 0o600)
 }
 
+var mountsMu sync.Mutex
+
 func RegisterMount(rec MountRecord) error {
+	mountsMu.Lock()
+	defer mountsMu.Unlock()
 	mounts, err := LoadMounts()
 	if err != nil {
 		return err
@@ -173,13 +179,19 @@ func RegisterMount(rec MountRecord) error {
 }
 
 func UnregisterMount(mountPath string) error {
+	return UnregisterMountIfOwner(mountPath, 0, 0)
+}
+
+func UnregisterMountIfOwner(mountPath string, pid, port int) error {
+	mountsMu.Lock()
+	defer mountsMu.Unlock()
 	mounts, err := LoadMounts()
 	if err != nil {
 		return err
 	}
 	out := make([]MountRecord, 0, len(mounts))
 	for _, m := range mounts {
-		if m.MountPath != mountPath {
+		if m.MountPath != mountPath || (pid != 0 && (m.PID != pid || m.Port != port)) {
 			out = append(out, m)
 		}
 	}

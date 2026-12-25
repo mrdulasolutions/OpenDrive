@@ -29,6 +29,7 @@ import { CopyButton } from "./components/CopyButton";
 import { DiffViewer } from "./components/DiffViewer";
 import { FilePreview } from "./components/FilePreview";
 import { FinderGuide } from "./components/FinderGuide";
+import { isMac, useFinder } from "./components/useFinder";
 import { GettingStartedCard } from "./components/GettingStartedCard";
 import {
   ReviewsAndApprovalsPanel,
@@ -264,6 +265,7 @@ export function App() {
   }, [view, activeDriveId, settingsTab]);
 
   const api = useMemo(() => new OpenDriveApi("", token), [token]);
+  const finder = useFinder(api);
 
   const notify = useCallback((kind: "info" | "success" | "warn" | "error", text: string) => {
     setToast({ kind, text });
@@ -1643,6 +1645,15 @@ export function App() {
                       </React.Fragment>
                     );
                   })}
+                  {isMac && activeDrive && (
+                    <button type="button" className="btn btn-ghost btn-sm finder-quick-open"
+                      onClick={() => {
+                        setView("finder");
+                        void finder.open(activeDrive.id, workspaceInfo?.role === "read");
+                      }}>
+                      <LogoFinder size={15} />Open in Finder
+                    </button>
+                  )}
                 </div>
 
                 <div className="search-box">
@@ -2353,10 +2364,12 @@ export function App() {
         {/* MAC FINDER SIDEBAR GUIDE */}
         {view === "finder" && (
           <FinderGuide
+            key={activeDriveId}
             drives={drives}
             activeDrive={activeDrive}
-            origin={window.location.origin}
-            apiKey={token}
+            api={api}
+            finder={finder}
+            viewOnly={workspaceInfo?.role === "read"}
           />
         )}
 
