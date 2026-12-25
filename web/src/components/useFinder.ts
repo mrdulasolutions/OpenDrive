@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpenDriveApi } from "../api";
 
-export const macDownload = "https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.1/OpenDrive-Mac.zip";
+export const macDownload = "https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip";
 export const isMac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
 
 type Launch = {

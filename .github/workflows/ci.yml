@@ -67,7 +67,7 @@ jobs:
         run: GOOS=windows GOARCH=amd64 go build -o bin/opendrive-windows-amd64.exe ./cmd/opendrive
 
   mac-app:
-    name: Finder app (links and universal build)
+    name: Finder app (links, update controls and universal build)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,3 +89,8 @@ jobs:
       - env:
           PYTHONPATH: sdk/python
         run: python3 -m unittest discover -s sdk/python/tests -v
+      - name: Check Python package license and attribution
+        run: |
+          python3 -m pip wheel --no-deps -w "$RUNNER_TEMP/pkg" sdk/python
+          unzip -p "$RUNNER_TEMP"/pkg/opendrive-*.whl '*/licenses/LICENSE' | cmp - LICENSE
+          unzip -p "$RUNNER_TEMP"/pkg/opendrive-*.whl '*/licenses/NOTICE' | cmp - NOTICE

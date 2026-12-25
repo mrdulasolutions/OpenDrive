@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "opendrive"
 version = "0.1.0"
 description = "Python SDK for OpenDrive — Open-source shared filesystem for humans & AI agents"
-readme = "../../README.md"
+readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 dependencies = []
 
 [tool.setuptools.packages.find]

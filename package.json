@@ -2,6 +2,7 @@
   "name": "opendrive",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Open-source, agent-native shared cloud filesystem on Cloudflare Workers (D1 + R2 + Durable Objects + Email Service)",
   "scripts": {
     "build": "npm --prefix web install && npm --prefix web run build && npm --prefix worker install",

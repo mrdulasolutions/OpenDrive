@@ -110,8 +110,8 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
         <div className="mount-download">
           <BrandLogo size={38} />
           <div>
-            <strong>First time on this Mac?</strong>
-            <p>Download and open OpenDrive once, then use Open in Finder. Requires macOS 13 or later.</p>
+            <strong>OpenDrive for Mac</strong>
+            <p>Install once on macOS 13 or later. If you have version 1.0, replace it once to enable automatic updates. Manage updates from the drive icon in the menu bar.</p>
           </div>
           <a className="btn btn-secondary btn-md" href={macDownload} rel="noreferrer">
             <IconDownload size={16} />Download for Mac

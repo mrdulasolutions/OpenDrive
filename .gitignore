@@ -5,6 +5,7 @@ dist/
 .env
 worker/public/
 cli/bin/
+sdk/python/build/
 *.egg-info/
 *.pyc
 __pycache__/

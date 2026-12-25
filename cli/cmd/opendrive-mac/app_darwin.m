@@ -4,6 +4,7 @@
 #import <CoreServices/CoreServices.h>
 #import <sys/mount.h>
 #import "_cgo_export.h"
+#import "updates_darwin.h"
 
 // Finder treats network volumes and regular favorite folders as separate
 // lists. Only add a mounted loopback volume. Older macOS APIs can refuse a
@@ -97,25 +98,51 @@ int confirmServer(const char *origin) {
 @interface DriveDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL receivedLink;
 @property(nonatomic, strong) NSAlert *welcome;
+@property(nonatomic, strong) ODInstallGate *gate;
+#ifdef OPENDRIVE_SPARKLE
+@property(nonatomic, strong) ODUpdates *updates;
+#endif
 @end
+
+void finishLink(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DriveDelegate *delegate = (DriveDelegate *)NSApp.delegate;
+        [delegate.gate finishLink];
+    });
+}
 
 @implementation DriveDelegate
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     self.receivedLink = YES;
     [self.welcome.window orderOut:nil];
     self.welcome = nil;
-    if (urls.count == 1) openLink((char *)urls.firstObject.absoluteString.UTF8String);
+    if (urls.count != 1) return;
+    if (![self.gate beginLink]) {
+        notice(@"OpenDrive is updating", @"Click Open in Finder again after OpenDrive restarts.");
+        return;
+    }
+    openLink((char *)urls.firstObject.absoluteString.UTF8String);
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    return self.gate.activeLinks ? NSTerminateCancel : NSTerminateNow;
 }
 - (void)dismissWelcome:(id)sender {
     [self.welcome.window orderOut:nil];
     self.welcome = nil;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    if (self.receivedLink) return;
+#ifdef OPENDRIVE_SPARKLE
+    self.updates = [[ODUpdates alloc] init];
+    [self.updates startWithGate:self.gate];
+#endif
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    BOOL alreadyLaunched = [prefs boolForKey:@"OpenDriveHasLaunched"];
+    [prefs setBool:YES forKey:@"OpenDriveHasLaunched"];
+    if (self.receivedLink || alreadyLaunched) return;
     // A modal welcome would block incoming links until the user clicks OK.
     self.welcome = [[NSAlert alloc] init];
     self.welcome.messageText = @"OpenDrive is ready";
-    self.welcome.informativeText = @"Click Open in Finder beside your drive name in the web console. Eject the drive under Locations when you’re done.";
+    self.welcome.informativeText = @"Click Open in Finder in your web console. Eject your drive under Locations when you’re done. Use the drive icon in the menu bar to manage updates.";
     NSButton *done = [self.welcome addButtonWithTitle:@"OK"];
     done.target = self;
     done.action = @selector(dismissWelcome:);
@@ -130,6 +157,7 @@ void runApp(void) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         DriveDelegate *delegate = [[DriveDelegate alloc] init];
+        delegate.gate = [[ODInstallGate alloc] init];
         app.delegate = delegate;
         [app run];
     }

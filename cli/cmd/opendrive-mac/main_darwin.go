@@ -6,9 +6,11 @@ package main
 
 /*
 #cgo CFLAGS: -fblocks -Wno-deprecated-declarations
+#cgo sparkle CFLAGS: -DOPENDRIVE_SPARKLE=1
 #cgo LDFLAGS: -framework Cocoa -framework CoreServices
 #include <stdlib.h>
 void runApp(void);
+void finishLink(void);
 int openVolume(const char *);
 int confirmServer(const char *);
 void showError(const char *);
@@ -79,6 +81,7 @@ func parseLink(link string) (string, string, error) {
 func openLink(raw *C.char) {
 	link := C.GoString(raw)
 	go func() {
+		defer C.finishLink()
 		if err := connect(link); err != nil {
 			msg := C.CString(err.Error())
 			defer C.free(unsafe.Pointer(msg))

@@ -2,7 +2,7 @@
 
 ## Open in Finder
 
-On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/download/mac-v1.0.1/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
+On macOS 13 or later, [download OpenDrive for Mac](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip), unzip it, move the app to Applications, and open it once. The same download works on Intel and Apple silicon.
 
 Sign in to the HTTPS web console with a workspace key. Click **Open in Finder** in the file list. For read-only access choose **Mount drive → View only** first. Your browser may ask to open OpenDrive. On a self-hosted server, check the server address when the app asks for permission.
 
@@ -10,9 +10,28 @@ The drive opens under **Locations**. Eject it there to disconnect. If your Mac h
 
 Each single-use link expires after two minutes. The app exchanges it for a drive-scoped pass that lasts up to 12 hours and follows the workspace's sandbox file protections. The workspace key stays in the console. On eject the app asks the server to revoke the pass. Click **Open in Finder** again to reconnect. The CLI remains optional.
 
-### Build the Mac app
+### Automatic Mac updates
 
-With Xcode and Go installed, run `bash cli/macos/build.sh`. For distribution set `SIGN_IDENTITY` to the Developer ID Application identity and `NOTARY_PROFILE` to the Keychain profile for Apple's notary service. Optionally set `OPENDRIVE_ORIGIN` to an HTTPS origin trusted by that distribution. The script builds a universal app, verifies both architectures and creates a distribution ZIP after notarization.
+Starting with version 1.1, OpenDrive checks GitHub for signed releases daily while running. Choose the drive icon in the menu bar to see your version, select **Check for Updates…**, or turn **Automatic Updates** off. The app waits for connections to finish and all of its drives to be ejected before restarting. If macOS asks for permission to install, follow its prompts.
+
+If you use 1.0.x, eject your drives and quit the old helper in Activity Monitor. Replace OpenDrive in Applications with the latest download and open it once. You can then use **Open in Finder** as usual.
+
+The official Mac app uses the same update feed for every workspace. The update check goes directly to GitHub without a workspace key or drive data. Self-hosting a workspace does not require building a custom Mac app.
+
+### Build and release the Mac app
+
+Run `bash cli/macos/build.sh` with Xcode, Python 3 and Go installed. The build verifies a pinned [Sparkle distribution](https://sparkle-project.org/documentation/), tests the update callbacks and produces a universal app. CI builds without production signing credentials.
+
+For an official release on the signing Mac:
+
+1. Increase both version fields in `cli/macos/Info.plist`. Push the tested code to main and confirm CI passes.
+2. Set `SIGN_IDENTITY` to the Developer ID Application identity and `NOTARY_PROFILE` to the Apple notary Keychain profile. Set `OPENDRIVE_ORIGIN` to the trusted HTTPS workspace origin if applicable.
+3. Run `bash cli/macos/build.sh`. The build notarizes and staples the app, then signs the ZIP and appcast with the Keychain account matching the bundle identifier. Keep the private key out of Git and CI. A different key cannot sign updates for existing installations.
+4. Pass the printed release directory to `bash cli/macos/publish.sh <release-directory>`. This verifies the bundle, feed and ZIP before publishing them together as the latest GitHub release. Mark unrelated releases with `--latest=false` to keep the stable download and feed URLs working.
+
+Anyone distributing a separate fork of the Mac app should choose their own bundle identifier, generate a new key with Sparkle's `generate_keys --account <bundle-id>` tool, set the public key and feed URL in the plist, and update the repository URLs in the release scripts and console.
+
+## Command-line tools
 
 The single-binary Go CLI (`cli/`) provides native local mounting with **zero kernel drivers** (no macFUSE on macOS, no WinFsp on Windows), a menu-bar/system-tray companion with an offline write queue, a local stdio MCP server, and full command-line control.
 
