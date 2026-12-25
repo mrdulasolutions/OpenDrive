@@ -99,6 +99,13 @@ export async function filterReadablePaths<T extends { path: string }>(
   return rules.length ? scoped.filter((item) => evaluateRules(rules, auth, item.path, "read").allowed) : scoped;
 }
 
+// Check a directory tree against a single set of rules, including the
+// issuer's restrictions on delegated passes.
+export async function canWritePaths(db: D1Database, auth: AuthContext, driveId: string, paths: string[]) {
+  const rules = await readRules(db, driveId);
+  return paths.every(path => evaluateRules(rules, auth, path, "write").allowed);
+}
+
 export async function checkFolderAcl(
   db: D1Database, auth: AuthContext, driveId: string, path: string, required: "read" | "write"
 ) {

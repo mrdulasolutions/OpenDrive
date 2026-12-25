@@ -29,12 +29,12 @@ func (e *APIError) Error() string {
 }
 
 type Client struct {
-	BaseURL               string
-	APIKey                string
-	DefaultDrive          string
-	CFAccessClientID      string
-	CFAccessClientSecret  string
-	HTTP                  *http.Client
+	BaseURL              string
+	APIKey               string
+	DefaultDrive         string
+	CFAccessClientID     string
+	CFAccessClientSecret string
+	HTTP                 *http.Client
 }
 
 func New(baseURL, apiKey, defaultDrive string) *Client {
@@ -90,11 +90,17 @@ type FileEntry struct {
 	DeletedAt  *string `json:"deleted_at"`
 }
 
+type FolderEntry struct {
+	Path      string `json:"path"`
+	CreatedAt string `json:"created_at"`
+}
+
 type FilePage struct {
-	DriveID    string      `json:"drive_id"`
-	Files      []FileEntry `json:"files"`
-	NextCursor *string     `json:"next_cursor"`
-	Complete   bool        `json:"complete"`
+	Folders    []FolderEntry `json:"folders,omitempty"`
+	DriveID    string        `json:"drive_id"`
+	Files      []FileEntry   `json:"files"`
+	NextCursor *string       `json:"next_cursor"`
+	Complete   bool          `json:"complete"`
 }
 
 type ReadResult struct {
@@ -287,7 +293,7 @@ func (c *Client) ListFiles(ctx context.Context, driveID, folderID, prefix string
 }
 
 func (c *Client) ListFilesCursor(ctx context.Context, driveID, folderID, prefix, cursor string, includeDeleted bool, limit int) (*FilePage, error) {
-	q := url.Values{}
+	q := url.Values{"include_folders": {"true"}}
 	if folderID != "" {
 		q.Set("folder_id", folderID)
 	}
@@ -310,12 +316,25 @@ func (c *Client) ListFilesCursor(ctx context.Context, driveID, folderID, prefix,
 
 // ListAllFiles follows next_cursor pagination until every file in the drive is returned.
 func (c *Client) ListAllFiles(ctx context.Context, driveID string, includeDeleted bool) ([]FileEntry, error) {
+	files, _, err := c.ListTree(ctx, driveID, includeDeleted)
+	return files, err
+}
+
+// A nil folder list means that the server predates persistent folders.
+func (c *Client) ListTree(ctx context.Context, driveID string, includeDeleted bool) ([]FileEntry, []FolderEntry, error) {
 	var all []FileEntry
+	var folders []FolderEntry
 	cursor := ""
 	for pageNum := 0; pageNum < 1000; pageNum++ {
 		page, err := c.ListFilesCursor(ctx, driveID, "", "", cursor, includeDeleted, 500)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if page.Folders != nil {
+			if folders == nil {
+				folders = []FolderEntry{}
+			}
+			folders = append(folders, page.Folders...)
 		}
 		all = append(all, page.Files...)
 		if page.Complete || page.NextCursor == nil || *page.NextCursor == "" || *page.NextCursor == cursor {
@@ -323,7 +342,19 @@ func (c *Client) ListAllFiles(ctx context.Context, driveID string, includeDelete
 		}
 		cursor = *page.NextCursor
 	}
-	return all, nil
+	return all, folders, nil
+}
+
+func (c *Client) CreateFolder(ctx context.Context, driveID, name string) error {
+	return c.doJSON(ctx, "POST", fmt.Sprintf("/v1/drives/%s/folders", c.drive(driveID)), map[string]any{"path": name, "exist_ok": true}, nil)
+}
+
+func (c *Client) MoveFolder(ctx context.Context, driveID, from, to string) error {
+	return c.doJSON(ctx, "PATCH", fmt.Sprintf("/v1/drives/%s/folders", c.drive(driveID)), map[string]any{"path": from, "to": to}, nil)
+}
+
+func (c *Client) DeleteFolder(ctx context.Context, driveID, name string, recursive bool) error {
+	return c.doJSON(ctx, "DELETE", fmt.Sprintf("/v1/drives/%s/folders", c.drive(driveID)), map[string]any{"path": name, "recursive": recursive}, nil)
 }
 
 func (c *Client) Glob(ctx context.Context, driveID, pattern, folderID string, limit int) (*FilePage, error) {

@@ -420,6 +420,19 @@ const SCHEMA_STATEMENTS: string[] = [
     expires_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_oauth_decision_expiry ON oauth_decisions(expires_at)`,
+  // 0011: Folders exist independently of their contents.
+  `CREATE TABLE IF NOT EXISTS drive_folders (
+    drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    PRIMARY KEY (drive_id, path)
+  )`,
+  `CREATE TABLE IF NOT EXISTS drive_snapshot_folders (
+    snapshot_id TEXT NOT NULL REFERENCES drive_snapshots(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    PRIMARY KEY (snapshot_id, path)
+  )`,
 ];
 
 let schemaReadyPromise: Promise<void> | null = null;
@@ -429,11 +442,11 @@ async function runSchemaBootstrap(db: D1Database): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM sqlite_master
-       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets', 'sandbox_issuers', 'oauth_decisions')`
+       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets', 'sandbox_issuers', 'oauth_decisions', 'drive_folders', 'drive_snapshot_folders')`
     )
     .first<{ cnt: number }>();
 
-  if (existing && existing.cnt >= 11) {
+  if (existing && existing.cnt >= 13) {
     return;
   }
 

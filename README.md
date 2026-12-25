@@ -36,6 +36,7 @@ One agent fixes the title of a report while another adds a section. If both star
 
 | What you can do | How it works |
 | --- | --- |
+| Organize a drive | Click **New folder** or create folders in Finder. Even empty folders sync with [OpenDrive for Mac 1.1.1 or later](docs/DESKTOP-AND-CLI.md#folders-and-subfolders). |
 | Follow work as it happens | See live changes in the web app. Open **Activity** to see who saved what. Connected drives pick up changes as they sync. |
 | Read part of a large file | The desktop drive fetches data in chunks as apps read it. An agent can also ask for just a few lines of text. |
 | Find an answer | Search by name or by words inside files. Agents can read text from PDFs, Word files, slides, and spreadsheets. |

@@ -763,7 +763,7 @@ export function registerMcpEndpoint(
           res = await internalFetch("/v1/drives");
           break;
         case "list_files": {
-          const qs = new URLSearchParams();
+          const qs = new URLSearchParams({ include_folders: "true" });
           if (args.folder_id) qs.set("folder_id", String(args.folder_id));
           if (args.prefix) qs.set("prefix", String(args.prefix));
           if (args.limit) qs.set("limit", String(args.limit));

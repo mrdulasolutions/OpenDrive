@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,8 @@ Usage:
   opendrive drive list
   opendrive drive create <name> [--description DESC]
 
+  opendrive folder create <path> [--drive D]
+  opendrive folder list [--drive D]
   opendrive file list [--drive D] [--folder F] [--prefix P] [--trash]
   opendrive file read <doc-or-path> [--drive D] [--start-line N] [--line-count N] [--revision R] [--view text|markdown]
   opendrive file write <path> [--drive D] [--content TEXT | --from FILE] [--expected-revision R]
@@ -212,6 +215,51 @@ func run(args []string) error {
 		default:
 			return fmt.Errorf("unknown drive subcommand: %s", args[1])
 		}
+
+	case "folder":
+		if len(args) < 2 || (args[1] != "list" && args[1] != "create") {
+			return fmt.Errorf("expected 'folder list' or 'folder create <path>'")
+		}
+		api, _, err := mustClient()
+		if err != nil {
+			return err
+		}
+		fs := flag.NewFlagSet("folder", flag.ContinueOnError)
+		drive := fs.String("drive", "", "Drive ID")
+		if args[1] == "create" {
+			if len(args) < 3 {
+				return fmt.Errorf("folder path required")
+			}
+			if err := fs.Parse(args[3:]); err != nil {
+				return err
+			}
+			return api.CreateFolder(ctx, *drive, args[2])
+		}
+		if err := fs.Parse(args[2:]); err != nil {
+			return err
+		}
+		files, folders, err := api.ListTree(ctx, *drive, false)
+		if err != nil {
+			return err
+		}
+		names := map[string]bool{}
+		for _, folder := range folders {
+			names[folder.Path] = true
+		}
+		for _, file := range files {
+			for i, ch := range file.Path {
+				if ch == '/' {
+					names[file.Path[:i]] = true
+				}
+			}
+		}
+		paths := make([]string, 0, len(names))
+		for name := range names {
+			paths = append(paths, name)
+		}
+		sort.Strings(paths)
+		printJSON(paths)
+		return nil
 
 	case "file":
 		return runFileCommand(ctx, args[1:])

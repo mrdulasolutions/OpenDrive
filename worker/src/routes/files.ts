@@ -33,6 +33,7 @@ import {
   inferMimeAndBinary,
   normalizeFolderPrefix,
   normalizePath,
+  parentPaths,
   toFileEntryDTO,
   type AuthContext,
   type FileRecord,
@@ -305,7 +306,31 @@ fileRoutes.get("/", async (c) => {
     .bind(...binds)
     .all<FileRecord>();
 
-  const hasMore = rows.results.length > limit;
+  // Return folders alongside files only for clients that understand this
+  // extension. Both collections advance at the same offset, independently.
+  let folders: {path:string; created_at:string}[] | undefined;
+  let moreFolders = false;
+  if (c.req.query("include_folders") === "true") {
+    const clauses = ["drive_id=?"];
+    const args: string[] = [drive.id];
+    for (const scope of [normalizeFolderPrefix(prefix), auth.scopedFolderPrefix]) {
+      if (!scope) continue;
+      clauses.push("(path=? OR (path>=? AND path<?))");
+      args.push(scope, scope + "/", scope + "0");
+    }
+    if (folderId) {
+      const parent = normalizeFolderPrefix(folderId);
+      const start = parent ? parent + "/" : "";
+      clauses.push("instr(path, ?)=1 AND length(path)>length(?) AND instr(substr(path,length(?)+1),'/')=0");
+      args.push(start, start, start);
+    }
+    const result = await c.env.DB.prepare(
+      `SELECT path,created_at FROM drive_folders WHERE ${clauses.join(" AND ")} ORDER BY path LIMIT ? OFFSET ?`
+    ).bind(...args, limit + 1, offset).all<{path:string; created_at:string}>();
+    moreFolders = result.results.length > limit;
+    folders = await filterReadableByAcl(c.env.DB, auth, drive.id, result.results.slice(0, limit));
+  }
+  const hasMore = moreFolders || rows.results.length > limit;
   const pageRows = await filterReadableByAcl(
     c.env.DB,
     auth,
@@ -316,6 +341,7 @@ fileRoutes.get("/", async (c) => {
   return c.json({
     drive_id: drive.id,
     files: pageRows.map(toFileEntryDTO),
+    folders,
     next_cursor: hasMore ? String(offset + limit) : null,
     complete: !hasMore,
   });
@@ -934,7 +960,7 @@ fileRoutes.post("/", async (c) => {
   const created = await saveRevision(c.env, {
     driveId: drive.id, path, format, isBinary, externalId, actor: auth.actor, summary,
   }, bytes);
-  if (!created) return c.json({ error: "already_exists", message: "That file already exists. Choose a new name or open the existing file." }, 409);
+  if (!created) return c.json({ error: "already_exists", message: "That file already exists or the path conflicts with a folder. Choose another name." }, 409);
   const { document_id: docId, revision: rev } = created;
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
   await stub.publishEvent({
@@ -1892,11 +1918,14 @@ fileRoutes.post("/:docId/restore", async (c) => {
   }
 
   const now = new Date().toISOString();
-  await c.env.DB.prepare(
-    "UPDATE files SET deleted_at = NULL, purge_after = NULL, updated_at = ? WHERE document_id = ?"
-  )
-    .bind(now, file.document_id)
-    .run();
+  const restoredRow = await c.env.DB.prepare(
+    `UPDATE files SET deleted_at=NULL, purge_after=NULL, updated_at=? WHERE document_id=?
+     AND NOT EXISTS (SELECT 1 FROM drive_folders WHERE drive_id=? AND path=?)
+     AND NOT EXISTS (SELECT 1 FROM files WHERE drive_id=? AND deleted_at IS NULL
+       AND (path IN (SELECT value FROM json_each(?)) OR (path>=? AND path<?)))`
+  ).bind(now, file.document_id, drive.id, file.path, drive.id, JSON.stringify(parentPaths(file.path)),
+    file.path + "/", file.path + "0").run();
+  if (!restoredRow.meta.changes) return c.json({error:"path_conflict", message:"This path conflicts with a folder or file."},409);
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
   await stub.cancelPurge(file.document_id);

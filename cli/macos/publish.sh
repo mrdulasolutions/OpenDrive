@@ -38,6 +38,8 @@ gh release create "mac-v$version" "$release/OpenDrive-Mac.zip" "$release/appcast
   --repo "$repo" --target "$sha" --latest --title "OpenDrive for Mac $version" \
   --notes "Download OpenDrive-Mac.zip for macOS 13 or later, on Apple silicon or Intel.
 
+This update syncs empty folders and subfolders between Finder and the web app. Before ejecting an older mount, make sure any empty folders you need appear in the web app.
+
 OpenDrive 1.1 and later checks for signed updates daily and installs when all drives are ejected. Use the drive icon in the menu bar to check manually or turn off automatic updates. Users of 1.0.x need to eject their drives and replace the app once.
 
 Licensed under Apache 2.0. Copyright 2026 MR Dula Enterprise, LLC d/b/a Carolina SI/AI.

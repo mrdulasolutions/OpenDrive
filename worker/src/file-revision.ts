@@ -1,5 +1,5 @@
 import { sha256Hex } from "./auth";
-import { splitPath, type FileRecord } from "./types";
+import { parentPaths, splitPath, type FileRecord } from "./types";
 
 interface Write {
   driveId: string;
@@ -52,6 +52,7 @@ export async function saveRevision(
     ? " AND EXISTS (SELECT 1 FROM pending_approvals WHERE id=? AND drive_id=? AND status='pending')"
     : "";
   const guard = write.approval ? [write.approval.id, driveId] : [];
+  const parents = JSON.stringify(parentPaths(path));
   const pointer = existing
     ? env.DB.prepare(
         `UPDATE files SET format=?, is_binary=?, size_bytes=?, revision=?, sha256=?, r2_key=?, updated_at=?
@@ -63,9 +64,12 @@ export async function saveRevision(
          (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision,
           sha256, r2_key, external_id, created_at, updated_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE 1${pending}
+         AND NOT EXISTS (SELECT 1 FROM drive_folders WHERE drive_id=? AND path=?)
+         AND NOT EXISTS (SELECT 1 FROM files WHERE drive_id=? AND deleted_at IS NULL AND
+           (path IN (SELECT value FROM json_each(?)) OR (path >= ? AND path < ?)))
          ON CONFLICT DO NOTHING RETURNING *`
       ).bind(docId, driveId, path, filename, folderId, format, Number(isBinary), size, rev,
-        hash, r2Key, write.externalId ?? null, now, now, ...guard);
+        hash, r2Key, write.externalId ?? null, now, now, ...guard, driveId, path, driveId, parents, path + "/", path + "0");
   const statements = [
     pointer,
     env.DB.prepare(
@@ -75,6 +79,14 @@ export async function saveRevision(
        FROM files WHERE document_id=? AND drive_id=? AND revision=? AND r2_key=?`
     ).bind(crypto.randomUUID(), actor, summary, write.mergedFrom ?? null, now, docId, driveId, rev, r2Key),
   ];
+  // Persist parents on commit so deleting the last file keeps the folder.
+  if (!existing && parents !== "[]") {
+    statements.push(env.DB.prepare(
+      `INSERT OR IGNORE INTO drive_folders (drive_id, path, created_at)
+       SELECT ?, value, ? FROM json_each(?) WHERE EXISTS
+       (SELECT 1 FROM files WHERE document_id=? AND r2_key=?)`
+    ).bind(driveId, now, parents, docId, r2Key));
+  }
   if (write.approval) {
     statements.push(env.DB.prepare(
       `UPDATE pending_approvals SET status='approved', reviewed_by=?, reviewed_at=?

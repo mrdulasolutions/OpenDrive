@@ -10,6 +10,7 @@ const origin = "https://drive.example.org";
 const admin = "od_key_test_owner";
 const paths = [{path:"Work/report.md"}, {path:"Work/HR/pay.md"}, {path:"Other/plan.md"}];
 const coordinator = {
+  publishEvent: () => {}, moveFolderIndex: () => {},
   listEvents: () => paths.map((row, seq) => ({...row, seq: seq + 1})),
   listPresence: () => paths, listLeases: () => paths,
   commentPath: () => "Other/plan.md",
@@ -52,6 +53,34 @@ async function grant(key: string) {
 }
 
 describe("workspace policy", () => {
+  it("keeps folder creation, discovery and changes within the permitted drive and prefix", async () => {
+    const root = "/v1/drives/drive/";
+    const route = root + "folders";
+    const writer = await grant(admin);
+    const reader = (await (await req("/v1/sandbox-tokens",admin,{access:"read"})).json() as {sandbox_token:{token:string}}).sandbox_token.token;
+    const create = (path:string,auth=writer) => req(route,auth,{path});
+    for (const path of ["", ".", "Work/../Other", "Work//More","Work/./Bad","Work/ "]) {
+      expect((await create(path)).status).toBe(400);
+    }
+    expect((await create("Work/Denied",reader)).status).toBe(403);
+    expect((await create("Workshop")).status).toBe(403);
+    expect((await create("Other/Private",admin)).status).toBe(201);
+    expect((await create("Work/folder/subfolder")).status).toBe(201);
+    expect((await create("Work/folder")).status).toBe(409);
+    expect((await req(route,writer,{path:"Work/folder",to:"Other/Public"},"PATCH")).status).toBe(403);
+    expect((await req(route,writer,{path:"Work/folder"},"DELETE")).status).toBe(409);
+    expect((await req(route,reader,{path:"Work/folder/subfolder"},"DELETE")).status).toBe(403);
+    db.exec(`INSERT INTO folder_acls (id,workspace_id,drive_id,folder_prefix,subject_type,subject_value,permission,created_by,created_at)
+      VALUES ('folder-rule','ws','drive','Work/folder/subfolder','role','read_write','deny','owner','2026')`);
+    try {
+      expect((await create("Work/folder/subfolder/child")).status).toBe(403);
+      expect((await req(route,writer,{path:"Work/folder",to:"Work/another"},"PATCH")).status).toBe(403);
+      expect((await req(route,writer,{path:"Work/folder",recursive:true},"DELETE")).status).toBe(403);
+      const listing = await req(root+"files?include_folders=true",writer);
+      expect(await listing.json()).toMatchObject({files:[],folders:[{path:"Work"},{path:"Work/folder"}]});
+    } finally { db.exec("DELETE FROM folder_acls WHERE id='folder-rule'"); }
+  });
+
   it("restricts pass management by issuing key even with identical display names", async () => {
     const route = "/v1/sandbox-tokens";
     const create = async (role: string) => {

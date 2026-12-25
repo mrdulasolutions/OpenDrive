@@ -352,6 +352,44 @@ async function run() {
   });
 
   if (!process.env.OPENDRIVE_API_KEY && ["localhost", "127.0.0.1"].includes(new URL(BASE).hostname)) {
+    await step("Empty folder trees, paging, moves, path conflicts and snapshots", async () => {
+      const root = "/v1/drives/"+driveId;
+      const folders = root+"/folders";
+      const create = path => req("POST",folders,{path});
+      const tree = async () => {
+        let cursor="", paths=[];
+        do {
+          const page=await req("GET",root+"/files?include_folders=true&limit=3&cursor="+cursor);
+          assert(page.status===200 && Array.isArray(page.json.folders),"Missing folders");
+          paths.push(...page.json.folders.map(f=>f.path));
+          cursor=page.json.next_cursor;
+        } while (cursor);
+        return paths;
+      };
+      const old = "QA_%/Client #1";
+      const to = "QA_%/New name";
+      assert((await create(old+"/Empty/Deep")).status===201,"Nested creation failed");
+      assert((await create(old+"/Empty")).status===409,"Duplicate folder accepted");
+      const doc = (await req("POST",root+"/files",{path:old+"/Notes/one.md",content:"Keep this"})).json.file;
+      assert((await create(doc.path+"/child")).status===409,"Created a directory under a file");
+      assert((await req("POST",root+"/files",{path:old,content:"oops"})).status===409,"Overwrote a folder");
+      assert((await req("DELETE",folders,{path:old,recursive:true})).status===409,"Directory delete removed files");
+      const snap=(await req("POST",root+"/snapshots",{name:"Empty folders"})).json.snapshot;
+      const moved = await req("PATCH",folders,{path:old,to});
+      assert(moved.status===200,"Move failed "+moved.status);
+      const after = await tree();
+      assert(after.includes(to+"/Empty/Deep") && !after.includes(old),"Stale folder tree");
+      const file = root+"/files/"+doc.document_id;
+      const meta=(await req("GET",file)).json.file;
+      assert(meta.path===to+"/Notes/one.md" && meta.folder_id===to+"/Notes" && meta.revision===doc.revision,"Changed file history");
+      assert((await req("GET",file+"/content?raw=1")).text==="Keep this","Move lost file content");
+      assert((await req("DELETE",file)).status===200,"Could not remove file");
+      assert((await tree()).includes(to+"/Notes"),"Deleting the last file removed its folder");
+      assert((await req("DELETE",folders,{path:to,recursive:true})).status===200,"Empty tree remove failed");
+      assert((await req("POST",root+"/snapshots/"+snap.id+"/restore")).status===200,"Restore failed");
+      const restored=await tree();
+      assert(restored.includes(old+"/Empty/Deep") && !restored.includes(to),"Snapshot lost folder structure");
+    });
     await step("Simultaneous creates, edits, recovery copies and the next save", async () => {
       const root = `/v1/drives/${driveId}/files`;
       const path = "Concurrent/plan.txt";

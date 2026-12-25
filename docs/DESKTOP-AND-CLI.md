@@ -10,6 +10,21 @@ The drive opens under **Locations**. Eject it there to disconnect. If your Mac h
 
 Each single-use link expires after two minutes. The app exchanges it for a drive-scoped pass that lasts up to 12 hours and follows the workspace's sandbox file protections. The workspace key stays in the console. On eject the app asks the server to revoke the pass. Click **Open in Finder** again to reconnect. The CLI remains optional.
 
+### Folders and subfolders
+
+In the web app, open a drive and click **New folder**. Type a name, or enter `Projects/Reports` to make two levels at once. Open a folder to create another inside it. You can rename a folder or remove an empty one. Files and uploads go into the folder you have open.
+
+OpenDrive for Mac 1.1.1 and later syncs empty folders in both directions. In Finder, press **Shift–Command–N** inside the mounted drive and name the folder. Give other connected windows a few seconds to update. Self-hosted users should update the server before updating the app.
+
+**Before ejecting an older mount**, check that the folders you want are visible in the web app. Older versions only kept empty folders in memory. Create any missing folders in the web app while you can still see their names in Finder.
+
+The CLI can also create nested folders and list them.
+
+```sh
+opendrive folder create "Projects/Reports" --drive default
+opendrive folder list --drive default
+```
+
 ### Automatic Mac updates
 
 Starting with version 1.1, OpenDrive checks GitHub for signed releases daily while running. Choose the drive icon in the menu bar to see your version, select **Check for Updates…**, or turn **Automatic Updates** off. The app waits for connections to finish and all of its drives to be ejected before restarting. If macOS asks for permission to install, follow its prompts.

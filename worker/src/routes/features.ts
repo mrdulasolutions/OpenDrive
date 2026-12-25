@@ -144,6 +144,12 @@ featureRoutes.post("/drives/:driveId/snapshots", async (c) => {
     .bind(snapId, auth.workspaceId, drive.id, name, description, files.length, totalBytes, auth.actor, now)
     .run();
 
+  // A root entry distinguishes an empty tree from a pre-folder snapshot.
+  await c.env.DB.prepare(
+    `INSERT INTO drive_snapshot_folders (snapshot_id, path)
+     SELECT ?, '' UNION ALL SELECT ?, path FROM drive_folders WHERE drive_id=?`
+  ).bind(snapId, snapId, drive.id).run();
+
   if (files.length > 0) {
     const itemStmts = files.map((f) =>
       c.env.DB.prepare(
@@ -361,6 +367,17 @@ featureRoutes.post("/drives/:driveId/snapshots/:snapId/restore", async (c) => {
     filesRestored++;
   }
 
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM drive_folders WHERE drive_id=? AND EXISTS
+      (SELECT 1 FROM drive_snapshot_folders WHERE snapshot_id=? AND path='')`).bind(drive.id, snap.id),
+    c.env.DB.prepare(`INSERT INTO drive_folders (drive_id, path, created_at)
+      SELECT ?, path, ? FROM drive_snapshot_folders WHERE snapshot_id=? AND path<>''`)
+      .bind(drive.id, nowIso, snap.id),
+    // A legacy snapshot only knows about files. Keep other independent folders.
+    c.env.DB.prepare(`DELETE FROM drive_folders WHERE drive_id=? AND EXISTS
+      (SELECT 1 FROM files f WHERE f.drive_id=? AND f.deleted_at IS NULL AND
+       (f.path=drive_folders.path OR instr(drive_folders.path, f.path || '/')=1))`).bind(drive.id, drive.id),
+  ]);
   await stub.publishEvent({
     type: "snapshot.restored",
     drive_id: drive.id,

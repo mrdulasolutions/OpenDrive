@@ -1316,6 +1316,9 @@ input:focus, select:focus {
 }
 .mount-result.done { color: var(--ok-text); background: var(--ok-bg); }
 .mount-result.error { color: var(--danger-text); background: var(--danger-bg); }
+.folder-actions { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+.folder-actions:empty { display: none; }
+.folder-location, .breadcrumbs .crumb { overflow-wrap: anywhere; min-width: 0; }
 .finder-quick-open { margin-left: auto; }
 @media (max-width: 670px) {
   .mount-fields { grid-template-columns: 1fr; }

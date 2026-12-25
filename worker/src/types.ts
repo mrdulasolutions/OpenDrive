@@ -96,6 +96,8 @@ export interface RevisionRecord {
 export interface DriveEvent {
   seq: number;
   type:
+    | "folder.created"
+    | "folder.deleted"
     | "file.created"
     | "file.updated"
     | "file.merged"
@@ -164,6 +166,15 @@ export function normalizeFolderPrefix(raw: string | undefined | null): string {
     throw new Error(`Invalid folder prefix: ${raw}`);
   }
   return cleaned;
+}
+
+// The root has no row. Paths are compared literally, including % and _.
+export function parentPaths(path: string): string[] {
+  const parents: string[] = [];
+  for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+    parents.push(path.slice(0, i));
+  }
+  return parents;
 }
 
 export function splitPath(path: string): { folderId: string; filename: string } {

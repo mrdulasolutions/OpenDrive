@@ -11,6 +11,7 @@ import { artifactRoutes } from "./routes/artifacts";
 import { authedBrandingRoutes, publicBrandingRoutes } from "./routes/branding";
 import { driveRoutes } from "./routes/drives";
 import { featureRoutes } from "./routes/features";
+import { folderRoutes } from "./routes/folders";
 import { fileRoutes } from "./routes/files";
 import { finderRoutes, claimFinder } from "./routes/finder";
 import type { AppBindings, AppVariables } from "./routes/helpers";
@@ -154,6 +155,7 @@ app.post("/v1/drives/:driveId/browser-ticket", issueBrowserTicket);
 app.route("/v1/drives", driveRoutes);
 app.route("/v1/drives/:driveId", speedRoutes);
 app.route("/v1/drives/:driveId/files", fileRoutes);
+app.route("/v1/drives/:driveId/folders", folderRoutes);
 app.route("/v1/drives/:driveId/uploads", uploadRoutes);
 
 // Fallback: serve React Web Console via Workers Static Assets

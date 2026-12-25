@@ -380,7 +380,7 @@ speedRoutes.post("/files/read-batch", async (c) => {
 
     let fullText: string | null = null;
     const hot = await stub.getHotText(file.path);
-    if (hot && hot.revision === file.revision) {
+    if (hot && hot.document_id === file.document_id && hot.revision === file.revision) {
       fullText = hot.content;
     } else {
       const obj = await c.env.BLOBS.get(file.r2_key);
@@ -597,7 +597,7 @@ speedRoutes.post("/files/changeset", async (c) => {
 
       let currentText: string | null = null;
       const hot = await stub.getHotText(existing.path);
-      if (hot && hot.revision === existing.revision) {
+      if (hot && hot.document_id === existing.document_id && hot.revision === existing.revision) {
         currentText = hot.content;
       } else {
         const obj = await c.env.BLOBS.get(existing.r2_key);
@@ -825,7 +825,7 @@ speedRoutes.get("/files/:docId/outline", async (c) => {
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
   const hot = await stub.getHotText(file.path);
   let text: string;
-  if (hot && hot.revision === file.revision) {
+  if (hot && hot.document_id === file.document_id && hot.revision === file.revision) {
     text = hot.content;
   } else {
     const obj = await c.env.BLOBS.get(file.r2_key);

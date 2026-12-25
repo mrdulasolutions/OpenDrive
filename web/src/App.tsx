@@ -194,6 +194,11 @@ export function App() {
   // Files & folder browsing
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [trashFiles, setTrashFiles] = useState<FileEntry[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [folderAction, setFolderAction] = useState<"create" | "rename" | "delete" | null>(null);
+  const [folderName, setFolderName] = useState("");
+  const [folderError, setFolderError] = useState("");
+  const [savingFolder, setSavingFolder] = useState(false);
   const [currentFolder, setCurrentFolder] = useState<string>("");
   const [searchMode, setSearchMode] = useState<"name" | "fuzzy" | "content" | "semantic">("name");
   const [searchQuery, setSearchQuery] = useState("");
@@ -412,9 +417,10 @@ export function App() {
         const q = searchQuery.trim();
         if (searchMode === "name") {
           const pattern = /[*?[\]{}]/.test(q) ? q : `*${q}*`;
-          const res = await api.globFiles(activeDriveId, pattern);
+          const [res, tree] = await Promise.all([api.globFiles(activeDriveId, pattern), api.listFiles(activeDriveId)]);
           if (request !== fileRequest.current) return;
           setFiles(res.files);
+          setFolders(tree.folders);
         } else if (searchMode === "fuzzy") {
           const res = await api.fuzzyFindFiles(activeDriveId, q, 25);
           if (request !== fileRequest.current) return;
@@ -433,7 +439,13 @@ export function App() {
 
       const res = await api.listFiles(activeDriveId, true);
       if (request !== fileRequest.current) return;
-      setFiles(res.files.filter((f) => f.deleted_at === null));
+      setFolders(res.folders);
+      const live = res.files.filter((f) => f.deleted_at === null);
+      setFiles(live);
+      if (currentFolder && !res.folders.some(p => p === currentFolder || p.startsWith(currentFolder + "/")) &&
+          !live.some(f => f.path.startsWith(currentFolder + "/"))) {
+        setCurrentFolder("");
+      }
       setTrashFiles(res.files.filter((f) => f.deleted_at !== null));
     } catch (err) {
       if (request !== fileRequest.current) return;
@@ -466,6 +478,9 @@ export function App() {
     setEditorText("");
     setRevisions([]);
     setFiles([]);
+    setFolders([]);
+    setCurrentFolder("");
+    setFolderAction(null);
     setTrashFiles([]);
     setPresence([]);
   }, [activeDriveId]);
@@ -788,11 +803,50 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [token, selectedFile, handleSaveFile]);
 
+  const startFolder = (action: "create" | "rename" | "delete") => {
+    setFolderName(action === "rename" ? currentFolder.split("/").pop() || "" : "");
+    setFolderError("");
+    setFolderAction(action);
+  };
+
+  const saveFolder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!folderAction || savingFolder) return;
+    const name = folderName.trim().replace(/\\/g, "/");
+    const parent = currentFolder.split("/").slice(0,-1).join("/");
+    if (folderAction !== "delete" && (name.split("/").some(part => !part.trim() || part === "." || part === "..") ||
+        (folderAction === "rename" && name.includes("/")))) {
+      setFolderError("Choose a name for each folder. Leave out . and ..");
+      return;
+    }
+    const target = [folderAction === "create" ? currentFolder : parent, name].filter(Boolean).join("/");
+    setSavingFolder(true);
+    try {
+      if (folderAction === "create") {
+        await api.changeFolder(activeDriveId, "POST", target);
+        notify("success", "Created " + target);
+      } else if (folderAction === "rename") {
+        if (currentFolder !== target) await api.changeFolder(activeDriveId, "PATCH", currentFolder, target);
+        setCurrentFolder(target);
+      } else {
+        await api.changeFolder(activeDriveId, "DELETE", currentFolder);
+        setCurrentFolder(parent);
+      }
+      setFolderAction(null);
+      setSearchQuery("");
+      if (folderAction === "create" && !searchQuery) await loadFiles();
+    } catch (error) {
+      setFolderError(error instanceof Error ? error.message : "Could not save this folder.");
+    } finally {
+      setSavingFolder(false);
+    }
+  };
+
   const handleCreateFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = newFilePath.trim().replace(/^\/+/, "");
     if (!raw) return;
-    const fullPath = currentFolder && !raw.includes("/") ? `${currentFolder}/${raw}` : raw;
+    const fullPath = currentFolder ? `${currentFolder}/${raw}` : raw;
     try {
       const res = await api.createOrWriteFile(activeDriveId, {
         path: fullPath,
@@ -837,7 +891,7 @@ export function App() {
   const handleCreateStarterNote = async () => {
     try {
       const res = await api.createOrWriteFile(activeDriveId, {
-        path: "Welcome.md",
+        path: currentFolder ? `${currentFolder}/Welcome.md` : "Welcome.md",
         content:
           "# Welcome to OpenDrive\n\nThis folder stays in sync between your Mac, your teammates, and your AI assistants.\n\n- Edit files right here or open them in Finder.\n- Two people (or AI tools) can edit the same file without overwriting each other.\n- Deleted files stay in Recently Deleted for 1 hour so you can undo mistakes.\n",
         summary: "welcome note",
@@ -1019,11 +1073,19 @@ export function App() {
 
   const { visibleFolders, visibleFiles } = useMemo(() => {
     if (searchQuery.trim()) {
-      return { visibleFolders: [] as Array<{ name: string; fullPath: string; count: number }>, visibleFiles: files };
+      const query = searchQuery.trim().toLowerCase();
+      const hits = searchMode === "name" ? folders.filter(p => p.toLowerCase().includes(query)) : [];
+      return { visibleFolders: hits.map(fullPath => ({name:fullPath, fullPath, count:0})), visibleFiles: files };
     }
     const folderCounts = new Map<string, number>();
     const directFiles: FileEntry[] = [];
     const prefix = currentFolder ? `${currentFolder}/` : "";
+    for (const path of folders) {
+      if (path.startsWith(prefix)) {
+        const child = path.slice(prefix.length).split("/")[0];
+        if (child) folderCounts.set(child, 0);
+      }
+    }
 
     for (const f of files) {
       if (prefix && !f.path.startsWith(prefix)) continue;
@@ -1046,7 +1108,7 @@ export function App() {
       }));
 
     return { visibleFolders: sortedFolders, visibleFiles: directFiles };
-  }, [files, currentFolder, searchQuery]);
+  }, [files, folders, currentFolder, searchQuery, searchMode]);
 
   const activeDrive = drives.find((d) => d.id === activeDriveId);
   const breadcrumbs = currentFolder ? currentFolder.split("/") : [];
@@ -1700,6 +1762,30 @@ export function App() {
           </div>
         )}
 
+        {folderAction && (
+          <div className="modal-backdrop" onClick={() => !savingFolder && setFolderAction(null)}>
+            <form className="modal-card" role="dialog" aria-modal="true" aria-labelledby="folder-title"
+              onSubmit={saveFolder} onClick={e => e.stopPropagation()}
+              onKeyDown={e => { if (e.key === "Escape" && !savingFolder) setFolderAction(null); }}>
+              <h3 id="folder-title">{folderAction === "create" ? "New folder" : folderAction === "rename" ? "Rename folder" : "Delete empty folder?"}</h3>
+              <p className="muted folder-location">{activeDrive?.name}{currentFolder && " / " + currentFolder.split("/").join(" / ")}</p>
+              {folderAction !== "delete" && <label className="field">
+                <span>Folder name</span>
+                <input value={folderName} onChange={e => { setFolderName(e.target.value); setFolderError(""); }}
+                  onFocus={e => e.target.select()} placeholder="Projects" disabled={savingFolder} autoFocus required />
+              </label>}
+              {folderAction === "create" && <p className="muted">To create subfolders at the same time, type a path like <code>Projects/Reports</code>.</p>}
+              {folderError && <p role="alert">{folderError}</p>}
+              <div className="modal-actions">
+                <button type="button" className="btn btn-ghost btn-md" disabled={savingFolder} onClick={() => setFolderAction(null)}>Cancel</button>
+                <button type="submit" className={`btn btn-md ${folderAction === "delete" ? "btn-danger-soft" : "btn-primary"}`} disabled={savingFolder}>
+                  {savingFolder ? "Saving…" : folderAction === "create" ? "Create folder" : folderAction === "rename" ? "Rename" : "Delete folder"}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
         {/* New File Modal */}
         {showNewFileModal && (
           <div className="modal-backdrop" onClick={() => setShowNewFileModal(false)}>
@@ -1710,7 +1796,7 @@ export function App() {
               </p>
               <form onSubmit={handleCreateFile} className="stack-form">
                 <input
-                  placeholder={currentFolder ? `${currentFolder}/notes.md` : "notes/ideas.md"}
+                  placeholder={currentFolder ? "notes.md" : "notes/ideas.md"}
                   value={newFilePath}
                   onChange={(e) => setNewFilePath(e.target.value)}
                   autoFocus
@@ -1785,6 +1871,18 @@ export function App() {
                       </React.Fragment>
                     );
                   })}
+                </div>
+                <div className="folder-actions">
+                  {activeDrive && workspaceInfo?.role !== "read" && <>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => startFolder("create")}>
+                      <IconFolder size={15} />New folder
+                    </button>
+                    {currentFolder && !searchQuery.trim() && <>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => startFolder("rename")}>Rename folder</button>
+                      {!visibleFolders.length && !visibleFiles.length &&
+                        <button type="button" className="btn btn-danger-soft btn-sm" onClick={() => startFolder("delete")}>Delete empty folder</button>}
+                    </>}
+                  </>}
                   {isMac && activeDrive && (
                     <button type="button" className="btn btn-ghost btn-sm finder-quick-open"
                       onClick={() => {
@@ -1954,11 +2052,11 @@ export function App() {
                     <div className="empty-icon-circle">
                       <IconFolder size={22} />
                     </div>
-                    <h3>{searchQuery ? "No matching files" : "This drive is empty"}</h3>
+                    <h3>{searchQuery ? "No matches" : currentFolder ? "This folder is empty" : "This drive is empty"}</h3>
                     <p className="muted">
                       {searchQuery
                         ? "Try a shorter word or switch between File names and Inside files."
-                        : "Drop files here from your Mac, write your first note, or add this drive to Finder."}
+                        : currentFolder ? "Add a subfolder or drop files here." : "Create a folder, drop files here, or add this drive to Finder."}
                     </p>
                     {!searchQuery && (
                       <div className="empty-actions">
@@ -1989,13 +2087,13 @@ export function App() {
                         key={folder.fullPath}
                         type="button"
                         className="file-row"
-                        onClick={() => setCurrentFolder(folder.fullPath)}
+                        onClick={() => { setSearchQuery(""); setCurrentFolder(folder.fullPath); }}
                       >
                         <IconFolderSolid size={17} className="row-folder-icon" />
                         <div className="row-main">
                           <div className="row-name">{folder.name}</div>
                           <div className="row-meta">
-                            {folder.count} {folder.count === 1 ? "file" : "files"}
+                            {searchQuery.trim() ? "Folder" : folder.count ? folder.count + (folder.count === 1 ? " file" : " files") : folders.some(p => p.startsWith(folder.fullPath + "/")) ? "Contains folders" : "Empty folder"}
                           </div>
                         </div>
                         <IconChevronRight size={14} className="muted" />

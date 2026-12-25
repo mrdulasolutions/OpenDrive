@@ -4,7 +4,7 @@
 
 Click **Deploy to Cloudflare** in the root [README.md](../README.md).
 - Cloudflare forks `mrdulasolutions/OpenDrive` into your GitHub account, connects **Workers Builds** to that fork, and provisions **D1**, **Workers KV** for OAuth, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
-- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0010`) if they don't exist yet — zero CLI commands required.
+- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0011`) if they don't exist yet — zero CLI commands required.
 - Keep the `OAUTH_KV` and `OAUTH_LIMIT` bindings in your deployment. The limiter allows 60 requests per minute for each IP and endpoint at each Cloudflare location for registration and authorization. The Worker stores a hash of each consent decision in D1 for one hour so only one decision can succeed. It removes expired entries on the next decision.
 - **Prerequisites**:
   1. Enable **R2** once in the Cloudflare Dashboard (includes 10 GB free/month with \$0 egress).

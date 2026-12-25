@@ -732,6 +732,19 @@ export class DriveCoordinator extends DurableObject<Env> {
     }
   }
 
+  async moveFolderIndex(from: string, to: string): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      for (const table of this.ftsEnabled ? ["fff_files", "fff_hot_text", "fff_fts"] : ["fff_files", "fff_hot_text"]) {
+        // Drop stale index entries left by previously deleted files at the destination.
+        this.ctx.storage.sql.exec(`DELETE FROM ${table} WHERE path >= ? AND path < ?`, to + "/", to + "0");
+        this.ctx.storage.sql.exec(
+          `UPDATE ${table} SET path=? || substr(path,length(?)+1) WHERE path >= ? AND path < ?`,
+          to, from, from + "/", from + "0"
+        );
+      }
+    });
+  }
+
   async removeHotFile(path: string): Promise<void> {
     this.ctx.storage.sql.exec("DELETE FROM fff_files WHERE path = ?", path);
     this.ctx.storage.sql.exec("DELETE FROM fff_hot_text WHERE path = ?", path);

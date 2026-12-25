@@ -74,6 +74,8 @@ type OpenDriveFS struct {
 	cache      *ChunkCache
 	flushDelay time.Duration // default 250ms; configurable for fast unit tests
 
+	treeMu        sync.Mutex // serialize directory mutations with tree refreshes
+	remoteDirs    bool
 	mu            sync.RWMutex
 	files         map[string]client.FileEntry
 	dirs          map[string]time.Time
@@ -388,17 +390,33 @@ func (fs *OpenDriveFS) scheduleRetry(rel string, de *dirtyEntry) {
 }
 
 func (fs *OpenDriveFS) Refresh(ctx context.Context) error {
-	allFiles, err := fs.api.ListAllFiles(ctx, fs.driveID, false)
+	fs.treeMu.Lock()
+	defer fs.treeMu.Unlock()
+	// Capture the watermark before listing: a change during pagination
+	// must still be observed by the next poll.
+	_, seq, _ := fs.api.ListEvents(ctx, fs.driveID, 0)
+	allFiles, folders, err := fs.api.ListTree(ctx, fs.driveID, false)
 	if err != nil {
 		return err
 	}
-	_, seq, _ := fs.api.ListEvents(ctx, fs.driveID, 0)
-
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.files = make(map[string]client.FileEntry, len(allFiles))
-	if _, ok := fs.dirs[""]; !ok {
-		fs.dirs[""] = time.Now()
+	fs.remoteDirs = folders != nil
+	if fs.remoteDirs {
+		fs.dirs = map[string]time.Time{"": time.Now()}
+		for _, dir := range folders {
+			rel := cleanRelPath(dir.Path)
+			if rel == "" || isLocalOnlyMeta(rel) {
+				continue
+			}
+			ts, err := time.Parse(time.RFC3339, dir.CreatedAt)
+			if err != nil {
+				ts = time.Now()
+			}
+			fs.dirs[rel] = ts
+			fs.ensureParentDirsLocked(rel)
+		}
 	}
 	for _, f := range allFiles {
 		norm := cleanRelPath(f.Path)
@@ -494,7 +512,7 @@ func (fs *OpenDriveFS) applyEvents(ctx context.Context, events []client.DriveEve
 		return fs.Refresh(ctx)
 	}
 	for _, ev := range events {
-		if ev.Type == "snapshot.restored" {
+		if ev.Type == "snapshot.restored" || strings.HasPrefix(ev.Type, "folder.") {
 			return fs.Refresh(ctx)
 		}
 	}
@@ -1162,8 +1180,9 @@ func (fs *OpenDriveFS) Rename(oldpath, newpath string) error {
 	fs.mu.RLock()
 	entry, isFile := fs.files[oldRel]
 	_, isDir := fs.dirs[oldRel]
+	remoteDirs := fs.remoteDirs
 	var dirChildren []client.FileEntry
-	if isDir {
+	if isDir && !remoteDirs {
 		prefix := oldRel + "/"
 		for p, f := range fs.files {
 			if strings.HasPrefix(p, prefix) {
@@ -1239,6 +1258,9 @@ func (fs *OpenDriveFS) Rename(oldpath, newpath string) error {
 	if isDir {
 		if strings.HasPrefix(newRel, oldRel+"/") {
 			return os.ErrInvalid
+		}
+		if remoteDirs {
+			return fs.moveFolder(oldRel, newRel)
 		}
 		prefix := oldRel + "/"
 		for _, child := range dirChildren {
@@ -1408,6 +1430,10 @@ func (fs *OpenDriveFS) Remove(filename string) error {
 				return os.ErrInvalid
 			}
 		}
+		if fs.remoteDirs {
+			fs.mu.Unlock()
+			return fs.removeFolder(rel, false)
+		}
 		delete(fs.dirs, rel)
 		for p := range fs.localMeta {
 			if strings.HasPrefix(p, prefix) {
@@ -1534,6 +1560,10 @@ func (fs *OpenDriveFS) RemoveAll(filename string) error {
 	}
 
 	fs.mu.Lock()
+	if fs.remoteDirs {
+		fs.mu.Unlock()
+		return fs.removeFolder(rel, true)
+	}
 	delete(fs.dirs, rel)
 	for d := range fs.dirs {
 		if strings.HasPrefix(d, prefix) {
@@ -1681,23 +1711,125 @@ func (fs *OpenDriveFS) ReadDir(dirPath string) ([]os.FileInfo, error) {
 	return out, nil
 }
 
+func folderError(err error) error {
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Status {
+		case 401, 403:
+			return os.ErrPermission
+		case 404:
+			return os.ErrNotExist
+		case 409:
+			return os.ErrExist
+		case 400:
+			return os.ErrInvalid
+		}
+	}
+	return err
+}
+
 func (fs *OpenDriveFS) MkdirAll(filename string, perm os.FileMode) error {
 	if fs.readOnly {
 		return os.ErrPermission
 	}
 	rel := cleanRelPath(filename)
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
 	if rel == "" {
 		return nil
 	}
+	fs.treeMu.Lock()
+	defer fs.treeMu.Unlock()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
 	if isLocalOnlyMeta(rel) {
 		fs.localMetaDirs[rel] = time.Now()
 		fs.ensureLocalMetaParentDirsLocked(rel)
 		return nil
 	}
+	if _, exists := fs.files[rel]; exists {
+		return os.ErrExist
+	}
+	if _, exists := fs.dirs[rel]; exists {
+		return nil
+	}
+	// Never acknowledge a new directory that exists only in this process.
+	if !fs.remoteDirs {
+		return errors.New("update your OpenDrive server to create folders")
+	}
+	if err := fs.api.CreateFolder(context.Background(), fs.driveID, rel); err != nil {
+		return folderError(err)
+	}
 	fs.dirs[rel] = time.Now()
 	fs.ensureParentDirsLocked(rel)
+	return nil
+}
+
+func (fs *OpenDriveFS) moveFolder(from, to string) error {
+	if err := fs.FlushAll(context.Background()); err != nil {
+		return err
+	}
+	fs.treeMu.Lock()
+	defer fs.treeMu.Unlock()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.existsLocked(to) {
+		return os.ErrExist
+	}
+	prefix := from + "/"
+	for p := range fs.dirtyFiles {
+		if strings.HasPrefix(p, prefix) {
+			return errors.New("close open files before moving this folder")
+		}
+	}
+	if err := fs.api.MoveFolder(context.Background(), fs.driveID, from, to); err != nil {
+		return folderError(err)
+	}
+	for p, f := range fs.files {
+		if strings.HasPrefix(p, prefix) {
+			delete(fs.files, p)
+			f.Path = to + p[len(from):]
+			f.FolderID = path.Dir(f.Path)
+			fs.files[f.Path] = f
+		}
+	}
+	for p, ts := range fs.dirs {
+		if p == from || strings.HasPrefix(p, prefix) {
+			delete(fs.dirs, p)
+			fs.dirs[to+p[len(from):]] = ts
+		}
+	}
+	for p, data := range fs.localMeta {
+		if strings.HasPrefix(p, prefix) {
+			dst := to + p[len(from):]
+			fs.localMeta[dst], fs.localMetaTime[dst] = data, fs.localMetaTime[p]
+			delete(fs.localMeta, p)
+			delete(fs.localMetaTime, p)
+		}
+	}
+	fs.ensureParentDirsLocked(to)
+	return nil
+}
+
+func (fs *OpenDriveFS) removeFolder(rel string, recursive bool) error {
+	fs.treeMu.Lock()
+	defer fs.treeMu.Unlock()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	err := fs.api.DeleteFolder(context.Background(), fs.driveID, rel, recursive)
+	// Parents inferred from old files can disappear when their last child goes.
+	if err != nil && !errors.Is(folderError(err), os.ErrNotExist) {
+		return folderError(err)
+	}
+	for d := range fs.dirs {
+		if d == rel || strings.HasPrefix(d, rel+"/") {
+			delete(fs.dirs, d)
+		}
+	}
+	for p := range fs.localMeta {
+		if strings.HasPrefix(p, rel+"/") {
+			delete(fs.localMeta, p)
+			delete(fs.localMetaTime, p)
+		}
+	}
 	return nil
 }
 

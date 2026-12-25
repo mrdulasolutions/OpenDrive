@@ -622,10 +622,27 @@ export class OpenDriveApi {
     );
   }
 
-  listFiles(driveId: string, includeDeleted = false) {
-    const qs = new URLSearchParams({ limit: "500" });
+  async listFiles(driveId: string, includeDeleted = false) {
+    const qs = new URLSearchParams({ limit: "500", include_folders: "true" });
     if (includeDeleted) qs.set("include_deleted", "true");
-    return this.request<{ files: FileEntry[] }>(`/v1/drives/${driveId}/files?${qs}`);
+    const files: FileEntry[] = [];
+    const folders: string[] = [];
+    for (;;) {
+      const page = await this.request<{
+        files: FileEntry[]; folders?: {path:string}[]; next_cursor?: string | null;
+      }>(`/v1/drives/${encodeURIComponent(driveId)}/files?${qs}`);
+      files.push(...page.files);
+      folders.push(...(page.folders || []).map(f => f.path));
+      if (!page.next_cursor || page.next_cursor === qs.get("cursor")) break;
+      qs.set("cursor", page.next_cursor);
+    }
+    return {files, folders};
+  }
+
+  changeFolder(driveId: string, method: "POST" | "PATCH" | "DELETE", path: string, to?: string) {
+    return this.request<{path: string}>(`/v1/drives/${encodeURIComponent(driveId)}/folders`, {
+      method, body: JSON.stringify({path, to}),
+    });
   }
 
   globFiles(driveId: string, pattern: string) {
