@@ -8,6 +8,7 @@ export interface FilePreviewProps {
   driveId: string;
   file: FileEntry;
   textContent: string | null;
+  embedded?: boolean;
   onClose?: () => void;
   onEditClick?: () => void;
 }
@@ -773,6 +774,7 @@ export function FilePreview({
   driveId,
   file,
   textContent,
+  embedded = false,
   onClose,
   onEditClick,
 }: FilePreviewProps) {
@@ -836,8 +838,9 @@ export function FilePreview({
   }, [api, driveId, file.document_id, file.revision, isMedia]);
 
   // Lazy load AI Markdown View (?view=markdown) when user clicks the tab
+  // Note: do NOT put mdLoading in deps, otherwise setMdLoading(true) triggers cleanup & cancels the fetch!
   useEffect(() => {
-    if (tab !== "ai-markdown" || mdView !== null || mdLoading) return;
+    if (tab !== "ai-markdown" || mdView !== null) return;
     let cancelled = false;
     setMdLoading(true);
     setMdError(null);
@@ -861,7 +864,7 @@ export function FilePreview({
     return () => {
       cancelled = true;
     };
-  }, [tab, mdView, mdLoading, api, driveId, file.document_id]);
+  }, [tab, mdView, api, driveId, file.document_id]);
 
   const csvData = useMemo(() => {
     if (kind !== "csv" || !textContent) return null;
@@ -882,20 +885,20 @@ export function FilePreview({
         background: "var(--surface)",
       }}
     >
-      {/* Top bar */}
+      {/* Compact sub-bar (hides duplicate Download/Edit when embedded inside main editor) */}
       <div
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: "0.75rem",
-          padding: "0.6rem 1.1rem",
+          gap: "0.55rem",
+          padding: embedded ? "0.45rem 0 0.75rem" : "0.6rem 1.1rem",
           borderBottom: "1px solid var(--border)",
-          background: "var(--surface-subtle)",
+          background: embedded ? "transparent" : "var(--surface-subtle)",
           flexWrap: "wrap",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
           <div className="segmented-mini" role="tablist">
             <button
               type="button"
@@ -920,7 +923,7 @@ export function FilePreview({
               title="See the exact Markdown text AI agents receive via ?view=markdown"
             >
               <IconSparkles size={13} />
-              <span>AI Markdown View</span>
+              <span>AI Markdown</span>
             </button>
           </div>
           <span className="pill-soft">{file.format}</span>
@@ -929,30 +932,32 @@ export function FilePreview({
           </span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-          <a
-            href={api.downloadUrl(driveId, file.document_id)}
-            download={file.filename}
-            className="btn btn-secondary btn-sm"
-          >
-            <IconDownload size={14} />
-            <span>Download</span>
-          </a>
-          {onEditClick && !file.is_binary && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onEditClick}>
-              Edit
-            </button>
-          )}
-          {onClose && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-              Close
-            </button>
-          )}
-        </div>
+        {!embedded && (
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+            <a
+              href={api.downloadUrl(driveId, file.document_id)}
+              download={file.filename}
+              className="btn btn-secondary btn-sm"
+            >
+              <IconDownload size={14} />
+              <span>Download</span>
+            </a>
+            {onEditClick && !file.is_binary && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onEditClick}>
+                Edit
+              </button>
+            )}
+            {onClose && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
+                Close
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Preview body */}
-      <div style={{ flex: 1, overflow: "auto", padding: "1.25rem 1.5rem" }}>
+      <div style={{ flex: 1, overflow: "auto", padding: embedded ? "1rem 0 0.5rem" : "1.25rem 1.5rem" }}>
         {tab === "ai-markdown" ? (
           <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
             <div className="info-note">

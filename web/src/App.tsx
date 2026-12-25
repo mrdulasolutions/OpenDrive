@@ -139,6 +139,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem("opendrive_sidebar_collapsed") === "1"
   );
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [editorFontSize, setEditorFontSize] = useState<"sm" | "md" | "lg">(
     () => (localStorage.getItem("opendrive_editor_font") as "sm" | "md" | "lg") || "md"
   );
@@ -247,6 +248,10 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("opendrive_editor_font", editorFontSize);
   }, [editorFontSize]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [view, activeDriveId, settingsTab]);
 
   const api = useMemo(() => new OpenDriveApi("", token), [token]);
 
@@ -912,12 +917,21 @@ export function App() {
         onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
       />
 
+      {/* Mobile / Tablet Slide-Over Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="mobile-nav-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Left Navigation Sidebar */}
-      <aside className={`nav-rail ${sidebarCollapsed ? "collapsed" : ""}`}>
+      <aside className={`nav-rail ${sidebarCollapsed ? "collapsed" : ""} ${mobileNavOpen ? "mobile-open" : ""}`}>
         <div className="nav-brand-bar">
           <div className="nav-brand">
             <BrandLogo size={26} logoUrl={branding.logo_url} accentColor={branding.accent_color} />
-            {!sidebarCollapsed && (
+            {(!sidebarCollapsed || mobileNavOpen) && (
               <div className="nav-brand-text">
                 <strong className="truncate">{branding.brand_name !== "OpenDrive" ? branding.brand_name : workspaceInfo?.name || "OpenDrive"}</strong>
                 <span className="truncate">{workspaceInfo?.org_name || "Workspace"}</span>
@@ -926,11 +940,19 @@ export function App() {
           </div>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn desktop-only-btn"
             title={sidebarCollapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"}
             onClick={() => setSidebarCollapsed((v) => !v)}
           >
             <IconSidebar size={15} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn mobile-only-btn"
+            title="Close menu"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            ×
           </button>
         </div>
 
@@ -1209,6 +1231,68 @@ export function App() {
 
       {/* Main Content Area */}
       <div className="main-stage">
+        {/* Responsive Mobile / Tablet Top Header Bar */}
+        <header className="mobile-topbar">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm mobile-menu-btn"
+            aria-label="Open navigation menu"
+            onClick={() => setMobileNavOpen(true)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <div className="mobile-topbar-title truncate">
+            <BrandLogo size={22} logoUrl={branding.logo_url} accentColor={branding.accent_color} />
+            <strong className="truncate">
+              {view === "files"
+                ? activeDrive?.name || branding.brand_name
+                : view === "artifacts"
+                  ? "Git repos"
+                  : view === "prs"
+                    ? "Agent PRs"
+                    : view === "agents"
+                      ? "Connect AI"
+                      : view === "finder"
+                        ? "Mount drive"
+                        : view === "settings"
+                          ? "Settings"
+                          : view.charAt(0).toUpperCase() + view.slice(1)}
+            </strong>
+          </div>
+          <div className="mobile-topbar-actions">
+            <button type="button" className="icon-btn" aria-label="Search" onClick={() => setCmdOpen(true)}>
+              <IconSearch size={16} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setView("files");
+                setShowNewFileModal(true);
+              }}
+            >
+              <IconPlus size={14} />
+            </button>
+          </div>
+        </header>
+
+        {/* Full-width Live Multiplayer Presence Bar (only on Files view when active) */}
+        {view === "files" && (
+          <PresenceBar
+            presence={presence}
+            leases={leases}
+            currentActor={workspaceInfo?.actor}
+            followingActor={followingActor}
+            onToggleFollow={(actor) => setFollowingActor(actor)}
+            onJumpToFile={(path) => {
+              const found = files.find((f) => f.path === path);
+              if (found) void openFile(found);
+            }}
+          />
+        )}
+
         {bootstrapSecret && (
           <div className="top-secret-strip">
             <div>
@@ -1278,7 +1362,7 @@ export function App() {
         {/* FILES VIEW */}
         {view === "files" && (
           <div
-            className={`files-workspace ${draggingFiles ? "drop-active" : ""}`}
+            className={`files-workspace ${draggingFiles ? "drop-active" : ""} ${selectedFile ? "has-selected-file" : ""}`}
             onDragOver={(e) => {
               e.preventDefault();
               setDraggingFiles(true);
@@ -1387,17 +1471,6 @@ export function App() {
                   </button>
                 </div>
               </div>
-
-              <PresenceBar
-                presence={presence}
-                leases={leases}
-                followingActor={followingActor}
-                onToggleFollow={(actor) => setFollowingActor(actor)}
-                onJumpToFile={(path) => {
-                  const found = files.find((f) => f.path === path);
-                  if (found) void openFile(found);
-                }}
-              />
 
               <div className="browser-list">
                 {fuzzyHits ? (
@@ -1591,8 +1664,15 @@ export function App() {
                 <>
                   <div className="doc-topbar">
                     <div className="doc-title-group">
-                      <h2>{selectedFile.filename}</h2>
-                      <span className="doc-path">{selectedFile.path}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm mobile-back-btn"
+                        onClick={() => setSelectedFile(null)}
+                      >
+                        ← Files
+                      </button>
+                      <h2 className="truncate">{selectedFile.filename}</h2>
+                      <span className="doc-path truncate">{selectedFile.path}</span>
                       {viewingRev && viewingRev !== selectedFile.revision ? (
                         <span className="pill-warn">Viewing old version v{viewingRev}</span>
                       ) : editorDirty ? (
@@ -1708,6 +1788,7 @@ export function App() {
                     {docTab === "preview" ? (
                       <div className="doc-preview-scroll">
                         <FilePreview
+                          embedded
                           api={api}
                           driveId={activeDriveId}
                           file={selectedFile}

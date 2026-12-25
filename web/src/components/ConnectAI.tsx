@@ -995,6 +995,27 @@ Please do these 3 quick steps:
           </div>
         </div>
 
+        {/* Guard banner if user hasn't minted/filled a real key yet so commands never fail with placeholders */}
+        {!hasRealSecret && (
+          <div className="placeholder-key-guard">
+            <div>
+              <strong>One quick click before copying!</strong>{" "}
+              <span className="muted">
+                The command below currently has a placeholder token so it won&apos;t work until you mint a real pass (or check &quot;Fill in my workspace key&quot;).
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleMintPass}
+              disabled={minting}
+            >
+              <IconSparkles size={13} />
+              {minting ? "Minting…" : "Mint pass & fill now"}
+            </button>
+          </div>
+        )}
+
         {/* Special 1-Click Native Grok Build Deeplink Hero Bar */}
         {tool === "grok" && (
           <div className="cursor-deeplink-bar">

@@ -256,9 +256,237 @@ describe("enterprise & agent engines: secrets guard, markdown extract, semantic 
       isBinary: true,
       bytes: enc.encode("%PDF-1.4\nBT (Quarterly Revenue Summary) Tj ET"),
     });
-    expect(pdfRes.extractor).toBe("builtin-fallback");
+    expect(pdfRes.extractor).toBe("builtin-pdf");
     expect(pdfRes.markdown).toContain("# q4.pdf");
     expect(pdfRes.markdown).toContain("Quarterly Revenue Summary");
+  });
+
+  it("extracts crisp Markdown from DEFLATE-compressed DOCX, XLSX, PPTX, and FlateDecode PDFs with zero API keys", async () => {
+    const mockEnv = {} as Env;
+    const enc = new TextEncoder();
+
+    const compressWith = async (
+      data: Uint8Array,
+      format: "deflate-raw" | "deflate"
+    ): Promise<Uint8Array> => {
+      const input = new Uint8Array(data.byteLength);
+      input.set(data);
+      const cs = new CompressionStream(format);
+      const writer = cs.writable.getWriter();
+      const reader = cs.readable.getReader();
+      const writePromise = (async () => {
+        await writer.write(input);
+        await writer.close();
+      })();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+      }
+      await writePromise;
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        out.set(c, off);
+        off += c.byteLength;
+      }
+      return out;
+    };
+
+    const buildZip = async (
+      files: Array<{ name: string; content: string; compress?: boolean }>
+    ): Promise<Uint8Array> => {
+      const localParts: Uint8Array[] = [];
+      const cdParts: Uint8Array[] = [];
+      let offset = 0;
+
+      for (const f of files) {
+        const nameBytes = enc.encode(f.name);
+        const rawBytes = enc.encode(f.content);
+        const useDeflate = f.compress !== false;
+        const payload = useDeflate ? await compressWith(rawBytes, "deflate-raw") : rawBytes;
+        const method = useDeflate ? 8 : 0;
+
+        const local = new Uint8Array(30 + nameBytes.byteLength + payload.byteLength);
+        const lv = new DataView(local.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(18, payload.byteLength, true);
+        lv.setUint32(22, rawBytes.byteLength, true);
+        lv.setUint16(26, nameBytes.byteLength, true);
+        local.set(nameBytes, 30);
+        local.set(payload, 30 + nameBytes.byteLength);
+
+        const cd = new Uint8Array(46 + nameBytes.byteLength);
+        const cv = new DataView(cd.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(20, payload.byteLength, true);
+        cv.setUint32(24, rawBytes.byteLength, true);
+        cv.setUint16(28, nameBytes.byteLength, true);
+        cv.setUint32(42, offset, true);
+        cd.set(nameBytes, 46);
+
+        localParts.push(local);
+        cdParts.push(cd);
+        offset += local.byteLength;
+      }
+
+      const cdOffset = offset;
+      const cdSize = cdParts.reduce((s, p) => s + p.byteLength, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, files.length, true);
+      ev.setUint16(10, files.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, cdOffset, true);
+
+      const total = cdOffset + cdSize + eocd.byteLength;
+      const zip = new Uint8Array(total);
+      let pos = 0;
+      for (const p of [...localParts, ...cdParts, eocd]) {
+        zip.set(p, pos);
+        pos += p.byteLength;
+      }
+      return zip;
+    };
+
+    // 1. Real DEFLATE-compressed .docx
+    const docxXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p>
+            <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+            <w:r><w:t>Architecture &amp; Design</w:t></w:r>
+          </w:p>
+          <w:p>
+            <w:r><w:t>Line one</w:t><w:br/><w:t>Line two &#x2014; zero keys</w:t></w:r>
+          </w:p>
+          <w:p>
+            <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+            <w:r><w:t>First bullet item</w:t></w:r>
+          </w:p>
+          <w:p>
+            <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+            <w:r><w:t>Second bullet item</w:t></w:r>
+          </w:p>
+          <w:tbl>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>Service</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Status</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>Worker</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>Live</w:t></w:r></w:p></w:tc>
+            </w:tr>
+          </w:tbl>
+        </w:body>
+      </w:document>`;
+
+    const docxBytes = await buildZip([{ name: "word/document.xml", content: docxXml }]);
+    const docxRes = await extractMarkdownView({
+      env: mockEnv,
+      path: "specs/architecture.docx",
+      format: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      isBinary: true,
+      bytes: docxBytes,
+    });
+    expect(docxRes.extractor).toBe("builtin-docx");
+    expect(docxRes.markdown).toContain("# Architecture & Design");
+    expect(docxRes.markdown).toContain("Line one\nLine two — zero keys");
+    expect(docxRes.markdown).toContain("- First bullet item\n- Second bullet item");
+    expect(docxRes.markdown).toContain("| Service | Status |");
+    expect(docxRes.markdown).toContain("| Worker | Live |");
+
+    // 2. Real DEFLATE-compressed .xlsx
+    const xlsxBytes = await buildZip([
+      {
+        name: "xl/workbook.xml",
+        content: `<workbook><sheets><sheet name="Revenue" sheetId="1"/></sheets></workbook>`,
+      },
+      {
+        name: "xl/sharedStrings.xml",
+        content: `<sst><si><t>Quarter</t></si><si><t>Amount</t></si><si><t>Q1</t></si></sst>`,
+      },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        content: `<worksheet><sheetData>
+          <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+          <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>125000</v></c></row>
+          <row r="3"><c r="A3" t="inlineStr"><is><t>Q2</t></is></c><c r="B3"><v>180000</v></c></row>
+        </sheetData></worksheet>`,
+      },
+    ]);
+    const xlsxRes = await extractMarkdownView({
+      env: mockEnv,
+      path: "finance/summary.xlsx",
+      format: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      isBinary: true,
+      bytes: xlsxBytes,
+    });
+    expect(xlsxRes.extractor).toBe("builtin-xlsx");
+    expect(xlsxRes.markdown).toContain("## Revenue");
+    expect(xlsxRes.markdown).toContain("| Quarter | Amount |");
+    expect(xlsxRes.markdown).toContain("| Q1 | 125000 |");
+    expect(xlsxRes.markdown).toContain("| Q2 | 180000 |");
+
+    // 3. Real DEFLATE-compressed .pptx (out-of-order slides sorted numerically)
+    const pptxBytes = await buildZip([
+      {
+        name: "ppt/slides/slide2.xml",
+        content: `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:t>Roadmap Milestones</a:t></a:p></p:sld>`,
+      },
+      {
+        name: "ppt/slides/slide1.xml",
+        content: `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:t>OpenDrive Overview</a:t></a:p></p:sld>`,
+      },
+    ]);
+    const pptxRes = await extractMarkdownView({
+      env: mockEnv,
+      path: "decks/pitch.pptx",
+      format: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      isBinary: true,
+      bytes: pptxBytes,
+    });
+    expect(pptxRes.extractor).toBe("builtin-pptx");
+    expect(pptxRes.markdown.indexOf("## Slide 1")).toBeLessThan(pptxRes.markdown.indexOf("## Slide 2"));
+    expect(pptxRes.markdown).toContain("OpenDrive Overview");
+    expect(pptxRes.markdown).toContain("Roadmap Milestones");
+
+    // 4. Real FlateDecode-compressed PDF stream
+    const pdfStreamContent = enc.encode(
+      "BT /F1 12 Tf (Executive Summary) Tj [(Zero) -200 (Key) -200 (PDF)] TJ ET"
+    );
+    const flatePayload = await compressWith(pdfStreamContent, "deflate");
+    const pdfHead = enc.encode(
+      `%PDF-1.4\n1 0 obj\n<< /Length ${flatePayload.byteLength} /Filter /FlateDecode >>\nstream\n`
+    );
+    const pdfTail = enc.encode("\nendstream\nendobj\n%%EOF");
+    const compressedPdf = new Uint8Array(
+      pdfHead.byteLength + flatePayload.byteLength + pdfTail.byteLength
+    );
+    compressedPdf.set(pdfHead, 0);
+    compressedPdf.set(flatePayload, pdfHead.byteLength);
+    compressedPdf.set(pdfTail, pdfHead.byteLength + flatePayload.byteLength);
+
+    const compressedPdfRes = await extractMarkdownView({
+      env: mockEnv,
+      path: "reports/flate.pdf",
+      format: "application/pdf",
+      isBinary: true,
+      bytes: compressedPdf,
+    });
+    expect(compressedPdfRes.extractor).toBe("builtin-pdf");
+    expect(compressedPdfRes.markdown).toContain("# flate.pdf");
+    expect(compressedPdfRes.markdown).toContain("Executive Summary");
+    expect(compressedPdfRes.markdown).toContain("Zero Key PDF");
   });
 
   it("tokenizes with stemming and splits text into line-aware overlapping chunks", () => {

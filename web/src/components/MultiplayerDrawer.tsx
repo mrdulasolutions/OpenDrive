@@ -38,8 +38,20 @@ function colorForActor(actor: string): string {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
 }
 
-function initialsForActor(actor: string): string {
-  const clean = actor.replace(/^(sandbox|agent|user):/i, "").trim();
+function friendlyActorLabel(actor: string, currentActor?: string): string {
+  if (currentActor && actor === currentActor) return "You";
+  if (actor === "key:bootstrap-admin") return "Admin";
+  if (actor.startsWith("sandbox:")) {
+    const raw = actor.slice("sandbox:".length).split("-")[0] || "Agent";
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }
+  if (actor.startsWith("user:")) return actor.slice("user:".length).split("@")[0];
+  if (actor.startsWith("key:")) return actor.slice("key:".length);
+  return actor;
+}
+
+function initialsForActor(actor: string, currentActor?: string): string {
+  const clean = friendlyActorLabel(actor, currentActor);
   const parts = clean.split(/[\s._-]+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
   return clean.slice(0, 2).toUpperCase() || "AI";
@@ -91,6 +103,7 @@ function renderMentions(text: string): React.ReactNode {
 export interface PresenceBarProps {
   presence: PresenceEntry[];
   leases: FileLeaseEntry[];
+  currentActor?: string;
   followingActor: string | null;
   onToggleFollow: (actor: string | null) => void;
   onJumpToFile: (path: string) => void;
@@ -99,6 +112,7 @@ export interface PresenceBarProps {
 export function PresenceBar({
   presence,
   leases,
+  currentActor,
   followingActor,
   onToggleFollow,
   onJumpToFile,
@@ -152,40 +166,18 @@ export function PresenceBar({
   }
 
   return (
-    <div
-      className="presence-strip"
-      style={{
-        flexWrap: "wrap",
-        justifyContent: "space-between",
-        gap: "0.45rem 0.75rem",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", minWidth: 0 }}>
-        <span
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "0.35rem",
-            fontWeight: 600,
-            fontSize: 12,
-            color: "var(--accent)",
-          }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: "#10b981",
-              boxShadow: "0 0 0 2px rgba(16, 185, 129, 0.25)",
-            }}
-          />
+    <div className="presence-strip">
+      <div className="presence-scroll-row">
+        <span className="presence-live-tag">
+          <span className="ai-live-dot ok" />
           Live ({mergedActors.length})
         </span>
 
         {mergedActors.map((entry) => {
+          const isSelf = Boolean(currentActor && entry.actor === currentActor);
           const isFollowing = followingActor === entry.actor;
           const color = colorForActor(entry.actor);
+          const label = friendlyActorLabel(entry.actor, currentActor);
           const fileLabel = entry.path
             ? `${shortFilename(entry.path)}${entry.line > 0 ? `:${entry.line}` : ""}`
             : "";
@@ -193,46 +185,20 @@ export function PresenceBar({
           return (
             <div
               key={entry.actor}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.35rem",
-                padding: "0.18rem 0.24rem 0.18rem 0.24rem",
-                borderRadius: 999,
-                background: isFollowing ? "var(--surface)" : "var(--surface)",
-                border: `1.5px solid ${isFollowing ? "var(--accent)" : "var(--border-strong)"}`,
-                boxShadow: isFollowing ? "0 0 0 2px var(--accent-soft)" : undefined,
-                fontSize: 12,
-              }}
+              className={`presence-pill ${isFollowing ? "following" : ""}`}
               title={entry.intent ? `${entry.actor} — ${entry.intent}` : entry.actor}
             >
-              <span
-                style={{
-                  width: 20,
-                  height: 20,
-                  borderRadius: "50%",
-                  background: color,
-                  color: "#fff",
-                  fontSize: 10,
-                  fontWeight: 700,
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  flexShrink: 0,
-                }}
-              >
-                {initialsForActor(entry.actor)}
+              <span className="presence-avatar" style={{ background: color }}>
+                {initialsForActor(entry.actor, currentActor)}
               </span>
 
-              <span style={{ fontWeight: 600, color: "var(--text)" }}>{entry.actor}</span>
-              <span className="muted">·</span>
-              <span style={{ color: "var(--text-secondary)" }}>{entry.status}</span>
+              <span className="presence-name">{label}</span>
+              <span className="muted">{entry.status}</span>
 
               {entry.path && (
                 <button
                   type="button"
-                  className="btn-link"
-                  style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}
+                  className="btn-link presence-file-link"
                   onClick={() => onJumpToFile(entry.path)}
                   title={`Jump to ${entry.path}`}
                 >
@@ -246,26 +212,28 @@ export function PresenceBar({
                 </span>
               )}
 
-              <button
-                type="button"
-                className={`btn btn-sm ${isFollowing ? "btn-primary" : "btn-ghost"}`}
-                style={{
-                  padding: "0.12rem 0.48rem",
-                  fontSize: 11,
-                  borderRadius: 999,
-                }}
-                onClick={() => onToggleFollow(isFollowing ? null : entry.actor)}
-              >
-                {isFollowing ? "Following" : "Follow"}
-              </button>
+              {!isSelf && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isFollowing ? "btn-primary" : "btn-ghost"}`}
+                  style={{
+                    padding: "0.1rem 0.45rem",
+                    fontSize: 11,
+                    borderRadius: 999,
+                  }}
+                  onClick={() => onToggleFollow(isFollowing ? null : entry.actor)}
+                >
+                  {isFollowing ? "Following" : "Follow"}
+                </button>
+              )}
             </div>
           );
         })}
       </div>
 
       {followingActor && (
-        <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-          <span className="pill-accent">Spotlight: {followingActor}</span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", flexShrink: 0 }}>
+          <span className="pill-accent">Spotlight: {friendlyActorLabel(followingActor, currentActor)}</span>
           <button
             type="button"
             className="btn btn-ghost btn-sm"

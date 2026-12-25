@@ -31,7 +31,7 @@ Every MCP-compatible client connects directly over HTTPS to `POST <your-url>/mcp
 
 ### Core File, Semantic & Markdown Tools
 - `list_drives`, `list_files`, `glob_files`, `grep_files` (with `max_tokens`)
-- `read_file` — Supports line ranges (`start_line`, `line_count`), `max_tokens`, and `view: "markdown"` (automatic PDF, `.docx`, `.xlsx`, `.pptx`, HTML, CSV, and image-to-Markdown via Workers AI `toMarkdown` or built-in fallback extractors)
+- `read_file` — Supports line ranges (`start_line`, `line_count`), `max_tokens`, and `view: "markdown"` (built-in zero-API-key native ZIP/OOXML `.docx`/`.xlsx`/`.pptx` + PDF `/FlateDecode` + HTML/CSV/JSON Markdown extraction right in the Worker, with optional Workers AI `toMarkdown` upgrade for OCR/scans)
 - `write_file`, `edit_file`, `delete_file`, `restore_file`, `list_revisions`
 - `semantic_search` — Hybrid BM25 + optional Cloudflare Workers AI (`@cf/baai/bge-base-en-v1.5`) & Vectorize Reciprocal Rank Fusion (RRF)
 

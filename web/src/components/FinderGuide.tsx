@@ -41,17 +41,18 @@ export function FinderGuide({ drives, activeDrive, origin, apiKey }: FinderGuide
   const driveSlug = chosenDrive?.slug || "default";
   const unixPath = `~/OpenDrive/${driveName.replace(/\s+/g, "-")}`;
 
-  // Commands per OS
-  const macMountCmd = `opendrive mount ${driveSlug} --at ${unixPath}${readOnly ? " --read-only" : ""} --open`;
+  const safeKey = apiKey || "<YOUR_WORKSPACE_KEY>";
+  // Single combined commands (sign in + mount in one paste so it never fails on "not logged in")
+  const macInstallCmd = `go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest`;
+  const macCombinedCmd = `opendrive auth login --url "${origin}" --key "${safeKey}" && opendrive mount ${driveSlug} --at ${unixPath}${readOnly ? " --read-only" : ""} --open`;
   const macUnmountCmd = `opendrive unmount ${unixPath}`;
-  const macLoginCmd = `opendrive auth login --url ${origin} --key "${apiKey || "<YOUR_WORKSPACE_KEY>"}"`;
 
-  const winMountCmd = `opendrive.exe mount ${driveSlug} --at ${driveLetter}${readOnly ? " --read-only" : ""} --open`;
+  const winInstallCmd = `go install github.com/mrdulasolutions/OpenDrive/cli/cmd/opendrive@latest`;
+  const winCombinedCmd = `opendrive.exe auth login --url "${origin}" --key "${safeKey}" ; opendrive.exe mount ${driveSlug} --at ${driveLetter}${readOnly ? " --read-only" : ""} --open`;
   const winUnmountCmd = `opendrive.exe unmount ${driveLetter}`;
-  const winLoginCmd = `opendrive.exe auth login --url ${origin} --key "${apiKey || "<YOUR_WORKSPACE_KEY>"}"`;
   const winPinCmd = `(New-Object -ComObject Shell.Application).Namespace("${driveLetter}\\").Self.InvokeVerb("pintohome")`;
 
-  const linuxMountCmd = `opendrive mount ${driveSlug} --at ${unixPath}${readOnly ? " --read-only" : ""}`;
+  const linuxCombinedCmd = `opendrive auth login --url "${origin}" --key "${safeKey}" && opendrive mount ${driveSlug} --at ${unixPath}${readOnly ? " --read-only" : ""}`;
   const linuxUnmountCmd = `opendrive unmount ${unixPath}`;
 
   const trayCmd =
@@ -63,44 +64,9 @@ export function FinderGuide({ drives, activeDrive, origin, apiKey }: FinderGuide
       ? `opendrive.exe tray install-autostart --drive ${driveSlug} --at ${driveLetter}`
       : `opendrive tray install-autostart --drive ${driveSlug} --at ${unixPath}`;
 
-  function downloadDoubleClickLauncher() {
-    const safeKey = apiKey || "<PASTE_YOUR_WORKSPACE_KEY>";
-    if (os === "windows") {
-      const bat = [
-        "@echo off",
-        "title OpenDrive Connector",
-        `echo Connecting ${driveName} to ${driveLetter}\\ ...`,
-        `opendrive.exe auth login --url "${origin}" --key "${safeKey}"`,
-        `opendrive.exe tray --drive "${driveSlug}" --at "${driveLetter}" --open`,
-        "pause",
-      ].join("\r\n");
-      const blob = new Blob([bat], { type: "text/plain" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `Connect-OpenDrive-${driveSlug}.bat`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      return;
-    }
-    const sh = [
-      "#!/bin/bash",
-      `echo "Connecting ${driveName} to ${unixPath} ..."`,
-      `opendrive auth login --url "${origin}" --key "${safeKey}"`,
-      `opendrive tray --drive "${driveSlug}" --at ${unixPath} --open`,
-    ].join("\n");
-    const blob = new Blob([sh], { type: "text/x-shellscript" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = os === "mac" ? `Connect-OpenDrive-${driveSlug}.command` : `connect-opendrive-${driveSlug}.sh`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }
+  // Suppress unused state warning from earlier showLogin toggle
+  void showLogin;
+  void setShowLogin;
 
   return (
     <div className="page-container">
@@ -364,56 +330,36 @@ export function FinderGuide({ drives, activeDrive, origin, apiKey }: FinderGuide
           <div className="step-content">
             <div className="step-head">
               <h3>
-                {os === "windows" ? `Connect drive ${driveLetter}\\` : "Open the drive folder"}
+                {os === "windows" ? `Install helper & connect ${driveLetter}\\` : "Install helper & open in Finder"}
               </h3>
-              <button
-                type="button"
-                className="btn-link"
-                onClick={() => setShowLogin((v) => !v)}
-              >
-                {showLogin ? "Hide first-time login" : "First time using the CLI?"}
-              </button>
             </div>
             <p className="muted">
               {os === "windows" &&
-                `Open Windows Terminal or PowerShell and paste this command. It starts a local WebDAV bridge (built into Windows — no drivers needed), maps ${driveLetter}\\, and opens File Explorer.`}
+                `Open PowerShell, install the small OpenDrive helper once, then paste the connect line below to mount ${driveLetter}\\ in File Explorer.`}
               {os === "mac" &&
-                "Open the Terminal app on your Mac and paste this command. It connects your drive and opens Finder with your folder already highlighted."}
+                "Open the Terminal app on your Mac (press ⌘ + Space and type Terminal). Install the OpenDrive helper once, then paste the connect line — it signs you in and opens Finder automatically."}
               {os === "linux" &&
-                "Run this in your terminal to mount the drive locally via loopback NFSv3 (make sure nfs-common / nfs-utils is installed)."}
+                "Install the OpenDrive helper once (requires nfs-common / nfs-utils), then paste the connect line below."}
             </p>
 
-            {showLogin && (
-              <div className="sub-command-box">
-                <div className="command-label">First, sign in once:</div>
-                <div className="command-bar">
-                  <code>{os === "windows" ? winLoginCmd : macLoginCmd}</code>
-                  <CopyButton text={os === "windows" ? winLoginCmd : macLoginCmd} />
-                </div>
+            <div className="sub-command-box">
+              <div className="command-label">First time only — install the OpenDrive helper:</div>
+              <div className="command-bar">
+                <code>{os === "windows" ? winInstallCmd : macInstallCmd}</code>
+                <CopyButton text={os === "windows" ? winInstallCmd : macInstallCmd} />
               </div>
-            )}
-
-            <div className="cursor-deeplink-bar" style={{ marginBottom: "0.75rem" }}>
-              <div>
-                <strong>Don&apos;t want to type in a terminal?</strong>
-                <p className="muted">
-                  Download this pre-filled{" "}
-                  <code>{os === "windows" ? ".bat" : os === "mac" ? ".command" : ".sh"}</code>{" "}
-                  connector and double-click it to sign in, start the tray companion, and open{" "}
-                  <strong>{driveName}</strong> automatically.
-                </p>
-              </div>
-              <button type="button" className="btn btn-primary btn-sm" onClick={downloadDoubleClickLauncher}>
-                <IconDownload size={14} /> Download 1-click connector
-              </button>
+              <p className="helper-text" style={{ marginTop: "0.35rem" }}>
+                Already built from this repo? Add <code>cli/bin</code> to your <code>PATH</code> or run <code>./cli/bin/opendrive</code> directly.
+              </p>
             </div>
 
+            <div className="command-label" style={{ marginTop: "0.4rem" }}>Connect &amp; open your drive (all-in-one):</div>
             <div className="command-bar">
               <code>
-                {os === "windows" ? winMountCmd : os === "linux" ? linuxMountCmd : macMountCmd}
+                {os === "windows" ? winCombinedCmd : os === "linux" ? linuxCombinedCmd : macCombinedCmd}
               </code>
               <CopyButton
-                text={os === "windows" ? winMountCmd : os === "linux" ? linuxMountCmd : macMountCmd}
+                text={os === "windows" ? winCombinedCmd : os === "linux" ? linuxCombinedCmd : macCombinedCmd}
                 variant="primary"
               />
             </div>

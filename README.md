@@ -17,6 +17,9 @@ OpenDrive is like Google Drive or Dropbox — except **you own it**, it runs on 
 3. **Drop in a file — or click "Connect AI."**
    Drag files straight into your browser, pin your drive to Mac Finder or Windows File Explorer, or hook up your favorite AI tool in one click.
 
+### How do I get updates later?
+When you click **Deploy to Cloudflare**, Cloudflare makes a private copy (a "fork") of OpenDrive inside your GitHub account. That way your drive never changes by surprise. Whenever we ship fixes or new features, just open your GitHub copy, click **Sync fork → Update branch**, and Cloudflare automatically builds and deploys the update to your live drive in about a minute.
+
 ---
 
 ## What you can do with OpenDrive
@@ -25,11 +28,12 @@ OpenDrive is like Google Drive or Dropbox — except **you own it**, it runs on 
 Connect **Claude Code**, **Grok Build**, **Hermes**, **OpenClaw**, **OpenCode**, **OpenWork**, **OpenAI Codex**, **Antigravity**, or **Python** in seconds — right from the **Connect AI** page.
 - **No complicated setup:** Click **Mint pass & fill setup** to make a temporary pass that expires on its own (1h, 4h, or 12h), or paste one message so your AI sets itself up for you.
 - **Safe by default:** You can lock an AI to **Read only** or **one folder**, and important instruction files (`CLAUDE.md`, `AGENTS.md`, `.grok/`, etc.) are always protected.
+- **Reads Word, Excel, PowerPoint & PDFs for free:** Drop in `.docx`, `.xlsx`, `.pptx`, or `.pdf` files and OpenDrive automatically turns them into clean **AI Markdown** right inside your Cloudflare Worker — zero extra API keys or paid add-ons required.
 - **Watch it live:** See which AI is editing a file right now, click **Follow** to jump along with it, or leave `@claude` / `@grok` comments on specific lines.
 
 ### Open your drive like a normal folder on Mac or Windows
 Use your cloud files inside Word, Excel, VS Code, or any desktop app:
-- **No terminal required:** Go to **Mount drive** and download a 1-click connector file you just double-click.
+- **Simple 2-command setup:** Go to **Mount drive**, install the open-source `opendrive` helper once, and paste the 1-line connect command (no unsigned downloads or scary security popups).
 - **Pin it to your sidebar:** Add your drive right next to Desktop and Downloads in Mac Finder or Windows File Explorer.
 - **Doesn't fill up your hard drive:** Files only download when you open them.
 

@@ -15,7 +15,7 @@ GOOS=windows GOARCH=amd64 go build -o ./bin/opendrive.exe ./cmd/opendrive
 
 ## Native Local Mounting (No Kernel Drivers)
 
-- **macOS & Linux**: Runs an in-process loopback **NFSv3** server (`127.0.0.1`) backed by a content-addressed `sha256` lazy chunked disk cache (256 KiB chunks, 10 GiB default LRU) and incremental event delta sync.
+- **macOS & Linux**: Runs an in-process loopback **NFSv3** server (`127.0.0.1`) backed by a content-addressed `sha256` lazy chunked disk cache (256 KiB chunks, 10 GiB default LRU), incremental event delta sync, RAM-virtualized macOS Finder metadata (`._*`, `.DS_Store`), and coalesced/serialized chunked write buffering (preventing macOS Finder Error `-36` on multi-chunk binary copies like `.docx` or `.pdf`).
 - **Windows 10 & 11 (Home & Pro)**: Runs an in-process loopback **WebDAV** server (`golang.org/x/net/webdav`) mounted directly via Windows' built-in WebClient MiniRedirector (`O:\`).
 
 ```bash
@@ -33,7 +33,7 @@ opendrive.exe mount default --at O: --open
 opendrive.exe unmount O:
 ```
 
-> **Tip for non-technical users:** Open **Mount drive** in the Web Console to download a pre-filled double-clickable `.command` (macOS) or `.bat` (Windows) launcher.
+> **Tip:** Open **Mount drive** in the Web Console to copy the pre-filled 1-time install + connect command for Mac or Windows (zero unsigned `.command`/`.bat` downloads or macOS Gatekeeper popups).
 
 ## Menu-Bar / System-Tray Companion & Offline Write Queue
 
