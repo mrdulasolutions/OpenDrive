@@ -31,7 +31,8 @@ app="$extracted/OpenDrive.app"
 codesign --verify --deep --strict "$app"
 xcrun stapler validate "$app"
 spctl --assess -t execute -vv "$app"
-lipo "$app/Contents/MacOS/OpenDrive" -verify_arch arm64 x86_64
+arches=$(lipo -archs "$app/Contents/MacOS/OpenDrive")
+[[ " $arches " == *" arm64 "* && " $arches " == *" x86_64 "* ]] || { echo "Expected a universal app." >&2; exit 1; }
 sum=$(shasum -a 256 "$release/OpenDrive-Mac.zip" | awk '{print $1}')
 gh release create "mac-v$version" "$release/OpenDrive-Mac.zip" "$release/appcast.xml" \
   --repo "$repo" --target "$sha" --latest --title "OpenDrive for Mac $version" \
