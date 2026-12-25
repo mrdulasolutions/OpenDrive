@@ -39,7 +39,7 @@ func TestWebDAVOptionsAndPropfind(t *testing.T) {
 	handler := NewWebDAVHandler(odfs)
 
 	// 1. OPTIONS must advertise DAV class 1, 2 (required by Windows WebClient)
-	req := httptest.NewRequest("OPTIONS", "/", nil)
+	req := loopReq(httptest.NewRequest("OPTIONS", "/", nil))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -50,7 +50,7 @@ func TestWebDAVOptionsAndPropfind(t *testing.T) {
 	}
 
 	// 2. PROPFIND depth 1 must list hello.txt
-	pfReq := httptest.NewRequest("PROPFIND", "/", nil)
+	pfReq := loopReq(httptest.NewRequest("PROPFIND", "/", nil))
 	pfReq.Header.Set("Depth", "1")
 	pfRec := httptest.NewRecorder()
 	handler.ServeHTTP(pfRec, pfReq)
@@ -62,7 +62,7 @@ func TestWebDAVOptionsAndPropfind(t *testing.T) {
 	}
 
 	// 3. GET /hello.txt streams cached bytes from OpenDriveFS
-	getReq := httptest.NewRequest("GET", "/hello.txt", nil)
+	getReq := loopReq(httptest.NewRequest("GET", "/hello.txt", nil))
 	getRec := httptest.NewRecorder()
 	handler.ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusOK || getRec.Body.String() != "hello" {
@@ -124,4 +124,11 @@ func TestOpenDriveFSPaginationAndRecursiveRemoveAll(t *testing.T) {
 	if !deleted["doc_1"] || !deleted["doc_2"] {
 		t.Fatalf("expected both doc_1 and doc_2 deleted, got %v", deleted)
 	}
+}
+
+// loopReq sets a loopback Host; httptest.NewRequest defaults to example.com,
+// which the loopguard rebinding check rejects.
+func loopReq(r *http.Request) *http.Request {
+	r.Host = "127.0.0.1"
+	return r
 }

@@ -8,6 +8,7 @@ import (
 	"path"
 
 	billy "github.com/go-git/go-billy/v5"
+	"github.com/opendrive-oss/opendrive/cli/internal/loopguard"
 	"golang.org/x/net/webdav"
 )
 
@@ -19,10 +20,11 @@ type billyWebDAVFS struct {
 }
 
 func NewWebDAVHandler(odfs *OpenDriveFS) http.Handler {
-	return &webdav.Handler{
+	// Guard against DNS rebinding / CSRF from web pages; see package loopguard.
+	return loopguard.Wrap(&webdav.Handler{
 		FileSystem: &billyWebDAVFS{bfs: odfs},
 		LockSystem: webdav.NewMemLS(),
-	}
+	})
 }
 
 func (w *billyWebDAVFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
@@ -60,10 +62,10 @@ type webdavRegularFile struct {
 	f       billy.File
 }
 
-func (r *webdavRegularFile) Close() error                       { return r.f.Close() }
-func (r *webdavRegularFile) Read(p []byte) (int, error)         { return r.f.Read(p) }
+func (r *webdavRegularFile) Close() error                         { return r.f.Close() }
+func (r *webdavRegularFile) Read(p []byte) (int, error)           { return r.f.Read(p) }
 func (r *webdavRegularFile) Seek(off int64, w int) (int64, error) { return r.f.Seek(off, w) }
-func (r *webdavRegularFile) Write(p []byte) (int, error)        { return r.f.Write(p) }
+func (r *webdavRegularFile) Write(p []byte) (int, error)          { return r.f.Write(p) }
 func (r *webdavRegularFile) Readdir(count int) ([]fs.FileInfo, error) {
 	return nil, os.ErrInvalid
 }
@@ -82,11 +84,11 @@ type webdavDirFile struct {
 	offset  int
 }
 
-func (d *webdavDirFile) Close() error                       { return nil }
-func (d *webdavDirFile) Read(p []byte) (int, error)         { return 0, os.ErrInvalid }
+func (d *webdavDirFile) Close() error                         { return nil }
+func (d *webdavDirFile) Read(p []byte) (int, error)           { return 0, os.ErrInvalid }
 func (d *webdavDirFile) Seek(off int64, w int) (int64, error) { return 0, nil }
-func (d *webdavDirFile) Write(p []byte) (int, error)        { return 0, os.ErrPermission }
-func (d *webdavDirFile) Stat() (os.FileInfo, error)         { return d.info, nil }
+func (d *webdavDirFile) Write(p []byte) (int, error)          { return 0, os.ErrPermission }
+func (d *webdavDirFile) Stat() (os.FileInfo, error)           { return d.info, nil }
 func (d *webdavDirFile) Readdir(count int) ([]fs.FileInfo, error) {
 	if d.entries == nil {
 		entries, err := d.bfs.ReadDir(d.relPath)

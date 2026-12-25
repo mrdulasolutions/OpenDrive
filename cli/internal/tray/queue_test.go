@@ -220,20 +220,20 @@ func TestCompanionServerEndpointsAndFlush(t *testing.T) {
 
 	// GET / serves HTML dashboard
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(rec, loopReq(httptest.NewRequest(http.MethodGet, "/", nil)))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "OpenDrive Companion") {
 		t.Fatalf("unexpected dashboard response (%d): %s", rec.Code, rec.Body.String())
 	}
 
 	// POST /api/flush checks connectivity and drains the queue
 	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/flush", nil))
+	handler.ServeHTTP(rec, loopReq(httptest.NewRequest(http.MethodPost, "/api/flush", nil)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /api/flush, got %d", rec.Code)
 	}
 	var flushResp struct {
-		Online      bool        `json:"online"`
-		FlushResult FlushResult `json:"flush_result"`
+		Online      bool            `json:"online"`
+		FlushResult FlushResult     `json:"flush_result"`
 		Status      CompanionStatus `json:"status"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &flushResp); err != nil {
@@ -295,5 +295,34 @@ func TestInstallAutostartPerOS(t *testing.T) {
 	}
 	if !strings.Contains(string(linuxBytes), "[Desktop Entry]") || !strings.Contains(string(linuxBytes), "/usr/bin/opendrive") {
 		t.Fatalf("unexpected desktop contents: %s", string(linuxBytes))
+	}
+}
+
+// loopReq sets a loopback Host; httptest.NewRequest defaults to example.com,
+// which the loopguard rebinding check rejects.
+func loopReq(r *http.Request) *http.Request {
+	r.Host = "127.0.0.1"
+	return r
+}
+
+func TestCompanionRejectsCrossSiteAndRebinding(t *testing.T) {
+	// The guard rejects before any handler runs, so no API or queue is needed.
+	srv := NewCompanionServer(nil, nil, CompanionOptions{})
+	h := srv.Handler()
+
+	csrf := loopReq(httptest.NewRequest(http.MethodPost, "/api/autostart", nil))
+	csrf.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, csrf)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site autostart POST: code=%d, want 403", rec.Code)
+	}
+
+	rebind := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	rebind.Host = "evil.example:47890"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, rebind)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("rebinding status GET: code=%d, want 403", rec.Code)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"github.com/opendrive-oss/opendrive/cli/internal/loopguard"
 	"net"
 	"net/http"
 	"os"
@@ -203,7 +204,8 @@ func (s *CompanionServer) Handler() http.Handler {
 	mux.HandleFunc("/api/flush", s.handleFlush)
 	mux.HandleFunc("/api/open", s.handleOpen)
 	mux.HandleFunc("/api/autostart", s.handleAutostart)
-	return mux
+	// Fixed well-known port: block DNS rebinding and cross-site POSTs.
+	return loopguard.Wrap(mux)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
