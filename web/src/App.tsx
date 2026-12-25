@@ -726,6 +726,18 @@ export function App() {
     setToken(secret);
   }, []);
 
+  // Swap in a new key mid-session (workspace switch, key rotation, lockdown)
+  // while keeping the user's "Keep me signed in" choice: a tab-only session
+  // must not end up with a fresh key persisted in localStorage.
+  const replaceSessionToken = useCallback(
+    (secret: string) => {
+      const sessionOnly =
+        localStorage.getItem("opendrive_token") === null && sessionStorage.getItem("opendrive_token") !== null;
+      persistSessionToken(secret, !sessionOnly);
+    },
+    [persistSessionToken]
+  );
+
   const verifyAndSignIn = async (rawSecret: string, remember: boolean) => {
     const candidate = rawSecret.trim();
     if (!candidate) return;
@@ -789,7 +801,7 @@ export function App() {
       `Workspace:     ${wsName}`,
       `Default Drive: ${drvName}`,
       `Console URL:   ${cleanOrigin}`,
-      `Admin API Key: ${token}`,
+      `API Key:       ${token}`,
       `Saved At:      ${new Date().toISOString()}`,
       "",
       "Sign Back In Online:",
@@ -2539,10 +2551,9 @@ export function App() {
               }
             }}
             onSwitchWithKey={(secret) => {
-              localStorage.setItem("opendrive_token", secret);
+              replaceSessionToken(secret);
               setActiveDriveId("");
               setSelectedFile(null);
-              setToken(secret);
               setView("files");
             }}
             onSaveNetworkAuth={async (body) => {
@@ -2590,8 +2601,7 @@ export function App() {
               try {
                 const res = await api.rotateKey(id);
                 if (res.replaced_current_session && res.key.secret) {
-                  localStorage.setItem("opendrive_token", res.key.secret);
-                  setToken(res.key.secret);
+                  replaceSessionToken(res.key.secret);
                 } else {
                   loadSettingsData();
                 }
@@ -2624,8 +2634,7 @@ export function App() {
               try {
                 const res = await api.lockdownWorkspace();
                 if (res.new_admin_key.secret) {
-                  localStorage.setItem("opendrive_token", res.new_admin_key.secret);
-                  setToken(res.new_admin_key.secret);
+                  replaceSessionToken(res.new_admin_key.secret);
                 }
                 notify(
                   "warn",
