@@ -38,7 +38,7 @@ gh release create "mac-v$version" "$release/OpenDrive-Mac.zip" "$release/appcast
   --repo "$repo" --target "$sha" --latest --title "OpenDrive for Mac $version" \
   --notes "Download OpenDrive-Mac.zip for macOS 13 or later, on Apple silicon or Intel.
 
-OpenDrive can now reconnect saved drives under Finder Locations after you log in. Choose Mount drive in the web app and turn on Reconnect at login for each drive you want to keep. The menu bar lets you open the web app, open or eject drives, reconnect and forget saved access. Temporary connections still last up to 12 hours.
+This release fixes first-time login registration on Macs with no existing login item. OpenDrive can reconnect saved drives under Finder Locations after you log in. Choose Mount drive in the web app and turn on Reconnect at login for each drive you want to keep. The menu bar lets you open the web app, open or eject drives, reconnect and forget saved access. Temporary connections still last up to 12 hours.
 
 OpenDrive 1.1 and later checks for signed updates daily and installs when all drives are ejected. Use the drive icon in the menu bar to check manually or turn off automatic updates. Users of 1.0.x need to eject their drives and replace the app once.
 

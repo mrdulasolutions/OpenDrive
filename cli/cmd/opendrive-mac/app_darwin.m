@@ -148,8 +148,17 @@ int writeDrives(const char *json) {
 static BOOL registerLogin(void) {
     if (@available(macOS 13.0, *)) {
         SMAppService *service = SMAppService.mainAppService;
-        if (service.status == SMAppServiceStatusNotRegistered) [service registerAndReturnError:nil];
-        return service.status == SMAppServiceStatusEnabled;
+        SMAppServiceStatus status = service.status;
+        if (status == SMAppServiceStatusEnabled) return YES;
+        if (status == SMAppServiceStatusRequiresApproval) return NO;
+        // On a fresh install there may be no Background Task Management
+        // record yet. Both NotFound and NotRegistered need registration.
+        NSError *error = nil;
+        BOOL registered = [service registerAndReturnError:&error];
+        SMAppServiceStatus after = service.status;
+        NSLog(@"OpenDrive login registration: before=%ld registered=%d after=%ld error=%@/%ld",
+              (long)status, registered, (long)after, error.domain, (long)error.code);
+        return after == SMAppServiceStatusEnabled;
     }
     return NO;
 }
