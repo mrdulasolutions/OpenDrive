@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { authenticateRequest } from "./auth";
+import { authenticateRequest, extractBearerToken } from "./auth";
+import { publicPasskeys, accountPasskeys, browserSession } from "./routes/passkeys";
 import { DriveCoordinator } from "./drive-do";
 import { registerMcpEndpoint } from "./mcp";
 import { authenticateZeroTrust } from "./network-auth";
@@ -60,7 +61,7 @@ app.use("*", async (c, next) => {
     JSON.stringify({
       request_id: requestId,
       method: c.req.method,
-      path: c.req.path,
+      path: c.req.path.replace(/^\/v1\/auth\/passkeys\/[^/]+$/, "/v1/auth/passkeys/:id"),
       status: c.res.status,
       duration_ms: durationMs,
     })
@@ -109,15 +110,18 @@ app.route("/v1", publicAdminRoutes);
 app.route("/v1", publicBrandingRoutes);
 app.route("/v1", publicInviteRoutes);
 app.post("/v1/finder/claim", claimFinder);
+app.route("/v1/auth", publicPasskeys);
 
 // Remote Streamable HTTP MCP endpoint
 registerMcpEndpoint(app);
 
 // Authentication guard for all other /v1/* routes (API key, sandbox token, Cloudflare Access, or Tailscale)
 app.use("/v1/*", async (c, next) => {
-  const auth =
-    (await authenticateRequest(c.req.raw, c.env.DB)) ||
-    (await authenticateZeroTrust(c.req.raw, c.env.DB));
+  const marker = extractBearerToken(c.req.raw);
+  const auth = marker?.startsWith("od_session_")
+    ? await browserSession(c, marker)
+    : (await authenticateRequest(c.req.raw, c.env.DB)) ||
+      (await authenticateZeroTrust(c.req.raw, c.env.DB));
   if (!auth) {
     return c.json(
       {
@@ -127,10 +131,12 @@ app.use("/v1/*", async (c, next) => {
       401
     );
   }
+  if (auth.sessionHash && !c.req.header("Upgrade")) c.header("Cache-Control", "private, no-store");
   c.set("auth", auth);
   await next();
 });
 
+app.route("/v1/auth", accountPasskeys);
 app.route("/v1", authedAdminRoutes);
 app.route("/v1/finder", finderRoutes);
 app.route("/v1", authedBrandingRoutes);

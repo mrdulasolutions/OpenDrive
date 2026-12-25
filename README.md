@@ -29,7 +29,12 @@ You’ll need a GitHub account and a Cloudflare account with R2 file storage tur
 
 1. Click **Deploy to Cloudflare** above and follow the steps to set up your copy.
 2. Open the link Cloudflare gives you, then name your team, workspace, and first drive.
-3. Click **Create my drive** and save your recovery card in a password manager so you can sign in on another device.
+3. Click **Create my drive** and save your recovery card in a password manager. Anyone with this card can sign in as you.
+4. Open **Settings → Passkeys → Add passkey**. Follow the prompt to use Touch ID, a phone, or a FIDO2 security key like a YubiKey. Next time, choose **Sign in with a passkey**.
+
+**Lost your device?** Choose **Use recovery card (.txt)** on the same site. Go to **Settings → Passkeys** to remove the lost key and add a new one. If an admin replaces your workspace key, save a new card and add your passkeys again.
+
+**Using a shared computer?** Leave **Keep me signed in** off. Click **Sign out** when you finish. This closes your session across browser tabs. Finder stays connected.
 
 ### 2. Add the sample files
 

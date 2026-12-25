@@ -5,36 +5,7 @@ import { claimFinder, finderRoutes } from "../src/routes/finder";
 import { ensureSchema } from "../src/schema-init";
 import type { AppBindings, AppVariables } from "../src/routes/helpers";
 import type { AuthContext } from "../src/types";
-
-// Exercise the production SQL, including the transactional single-use claim.
-// Node's built-in SQLite is available in CI. It is outside the Worker types.
-const sqlite: string = "node:sqlite";
-const { DatabaseSync } = await import(sqlite);
-const db = new DatabaseSync(":memory:");
-function prepare(sql: string, params: unknown[] = []) {
-  function execute() {
-    const results = db.prepare(sql).all(...params);
-    return { results, meta: db.prepare("SELECT changes() AS changes").get() };
-  }
-  return {
-    bind: (...args: unknown[]) => prepare(sql, args),
-    all: execute, run: execute, first: () => execute().results[0] ?? null,
-  };
-}
-const DB = {
-  prepare,
-  batch: (statements: ReturnType<typeof prepare>[]) => {
-    db.exec("BEGIN");
-    try {
-      const results = statements.map((s) => s.run());
-      db.exec("COMMIT");
-      return results;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  },
-} as unknown as D1Database;
+import { db, DB } from "./sqlite";
 
 const owner: AuthContext = {
   tokenType: "api_key", tokenId: "k1", workspaceId: "w1", actor: "key:demo", role: "admin",

@@ -165,7 +165,13 @@ driveRoutes.get("/:driveId/events", async (c) => {
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
 
   if (c.req.header("Upgrade")?.toLowerCase() === "websocket") {
-    return stub.fetch(c.req.raw);
+    // Only the guard can attach a session. Never pass a browser cookie into
+    // the coordinator or trust a client-supplied internal header.
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("Cookie");
+    headers.delete("X-OpenDrive-Session-Hash");
+    if (auth.sessionHash) headers.set("X-OpenDrive-Session-Hash", auth.sessionHash);
+    return stub.fetch(new Request(c.req.raw, { headers }));
   }
 
   const sinceSeq = Number(c.req.query("since_seq") || "0");

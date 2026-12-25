@@ -32,9 +32,11 @@ import { LogoCloudflare, LogoTailscale } from "./BrandLogos";
 import { CopyButton } from "./CopyButton";
 import { AuditLogPanel, PoliciesAndAclsPanel, WebhooksPanel } from "./GovernancePanels";
 import { StoragePanel } from "./StoragePanel";
+import { Passkeys } from "./Passkeys";
 
 export type SettingsTab =
   | "general"
+  | "passkeys"
   | "storage"
   | "branding"
   | "team"
@@ -163,6 +165,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
     origin,
   } = props;
 
+  const canManageLogin = isApiKeyUser && !props.currentTokenId.startsWith("sso_");
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -266,6 +269,12 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
           <IconSettings size={15} />
           <span>General</span>
         </button>
+        {canManageLogin && (
+          <button type="button" className={`subnav-item ${tab === "passkeys" ? "active" : ""}`}
+            onClick={() => setTab("passkeys")}>
+            <IconKey size={15} /> <span>Passkeys</span>
+          </button>
+        )}
         <button
           type="button"
           className={`subnav-item ${tab === "storage" ? "active" : ""}`}
@@ -374,6 +383,10 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
           </div>
         )}
 
+        {tab === "passkeys" && canManageLogin && (
+          <Passkeys key={props.currentTokenId} api={props.api} downloadCard={props.onDownloadRecoveryCard} />
+        )}
+
         {/* 1. GENERAL */}
         {tab === "general" && (
           <div className="settings-stack">
@@ -397,6 +410,11 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
                   <span className="muted">Signed in as</span>
                   <span>
                     <code>{actor}</code> ({ROLE_LABELS[role] || role})
+                    {canManageLogin && (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTab("passkeys")}>
+                        <IconKey size={14} /> {props.api.isPasskeySession ? "View passkeys" : "Set up a passkey"}
+                      </button>
+                    )}
                   </span>
                 </div>
                 <div className="kv-row">
@@ -1388,7 +1406,7 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
                 <div>
                   <h3>Sign out of this browser</h3>
                   <p className="muted">
-                    Wipes your saved key from this browser and closes live sync. Save your Recovery Card first if you haven&apos;t backed up your key yet — you&apos;ll need it to sign back in.
+                    This signs you out in all OpenDrive tabs in this browser. Use a passkey, recovery card, or workspace key to sign back in. Your Finder connection stays open.
                   </p>
                 </div>
                 <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>

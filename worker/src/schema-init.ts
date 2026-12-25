@@ -368,6 +368,35 @@ const SCHEMA_STATEMENTS: string[] = [
     expires_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_finder_expires ON finder_requests(expires_at)`,
+  // 0007: Passkeys and revocable browser sessions
+  `CREATE TABLE IF NOT EXISTS passkeys (
+    id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL,
+    user_handle TEXT NOT NULL,
+    label TEXT NOT NULL,
+    public_key TEXT NOT NULL,
+    counter INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_passkeys_key ON passkeys(key_id, origin)`,
+  `CREATE TABLE IF NOT EXISTS passkey_challenges (
+    id TEXT PRIMARY KEY,
+    challenge TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    key_id TEXT REFERENCES api_keys(id) ON DELETE CASCADE,
+    user_handle TEXT,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_challenges_expires ON passkey_challenges(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS browser_sessions (
+    session_hash TEXT PRIMARY KEY,
+    passkey_id TEXT NOT NULL REFERENCES passkeys(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_passkey ON browser_sessions(passkey_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessions_expires ON browser_sessions(expires_at)`,
 ];
 
 let schemaReadyPromise: Promise<void> | null = null;
@@ -377,11 +406,11 @@ async function runSchemaBootstrap(db: D1Database): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM sqlite_master
-       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests')`
+       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions')`
     )
     .first<{ cnt: number }>();
 
-  if (existing && existing.cnt >= 5) {
+  if (existing && existing.cnt >= 8) {
     return;
   }
 

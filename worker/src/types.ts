@@ -7,6 +7,9 @@ export interface AuthContext {
   actor: string;
   workspaceId: string;
   role: ApiKeyRole;
+  passkeyId?: string;
+  // Internal only. Allows a live socket to recheck its session after upgrade.
+  sessionHash?: string;
   // Present only for sandbox_token:
   scopedDriveId?: string;
   scopedFolderPrefix?: string;

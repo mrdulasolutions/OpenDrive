@@ -3164,6 +3164,24 @@ input:focus, select:focus {
   right: 0.4rem;
 }
 
+.passkey-card {
+  display: grid;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.passkey-card :is(h3, p) { margin: 0; }
+.passkey-card .btn { justify-self: start; }
+.passkey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding-bottom: 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+.auth-manual summary { cursor: pointer; font-size: 14px; font-weight: 500; }
+.auth-manual form { margin-top: 0.8rem; }
 .auth-divider {
   display: flex;
   align-items: center;

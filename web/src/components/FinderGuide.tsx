@@ -152,9 +152,10 @@ function ManualMount({ os, drive, readOnly, api }: {
       {command("Install with Go 1.22 or later", install)}
       <p className="muted">
         {windows ? "Use PowerShell." : "Install nfs-common or nfs-utils first."} Keep the terminal open while connected.
-        The copied connect command includes your private key.
+        {api.isPasskeySession ? " Replace <workspace-key> with the key on your recovery card." : " The copied command includes your private key."}
       </p>
-      {command("Connect drive", login + JSON.stringify(api.token) + join + mount, login + '"••••••••"' + join + mount)}
+      {command("Connect drive", login + JSON.stringify(api.isPasskeySession ? "<workspace-key>" : api.token) + join + mount,
+        login + (api.isPasskeySession ? '"<workspace-key>"' : '"••••••••"') + join + mount)}
       {command("Disconnect", `${exe} unmount ${path}`)}
       <details>
         <summary>Bookmarks and background sync</summary>

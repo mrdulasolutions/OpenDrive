@@ -653,7 +653,7 @@ Please do these 3 quick steps:
             type="button"
             className={`btn btn-secondary btn-sm btn-test-mcp ${liveTest.status === "ok" ? "is-ok" : ""}`}
             onClick={runLiveMcpTest}
-            disabled={liveTest.status === "running"}
+            disabled={liveTest.status === "running" || (!apiKey && !hasRealSecret)}
           >
             <IconSparkles size={14} />
             {liveTest.status === "running"
@@ -765,11 +765,11 @@ Please do these 3 quick steps:
             <span className="step-num">2</span>
             <div>
               <strong>Choose what {activeMeta.label} can touch</strong>
-              <span className="muted"> Mint a safe pass that expires on its own, or use your workspace key.</span>
+              <span className="muted"> Create a safe pass that expires on its own.</span>
             </div>
           </div>
 
-          <div className="segmented-mini" role="tablist" aria-label="Credential type">
+          {apiKey && <div className="segmented-mini" role="tablist" aria-label="Credential type">
             <button
               type="button"
               className={credMode === "pass" ? "active" : ""}
@@ -784,7 +784,7 @@ Please do these 3 quick steps:
             >
               <IconKey size={13} /> Workspace key
             </button>
-          </div>
+          </div>}
         </div>
 
         {credMode === "pass" ? (
@@ -1001,7 +1001,7 @@ Please do these 3 quick steps:
             <div>
               <strong>One quick click before copying!</strong>{" "}
               <span className="muted">
-                The command below currently has a placeholder token so it won&apos;t work until you mint a real pass (or check &quot;Fill in my workspace key&quot;).
+                Create a pass first to replace the placeholder in this command.
               </span>
             </div>
             <button

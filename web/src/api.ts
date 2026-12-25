@@ -1,3 +1,8 @@
+import {
+  startAuthentication, startRegistration,
+  type PublicKeyCredentialCreationOptionsJSON, type PublicKeyCredentialRequestOptionsJSON,
+} from "@simplewebauthn/browser";
+
 export interface Drive {
   id: string;
   workspace_id: string;
@@ -488,6 +493,13 @@ export class ApiError extends Error {
   }
 }
 
+export interface Passkey {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
 export class OpenDriveApi {
   baseUrl: string;
   token: string;
@@ -508,9 +520,49 @@ export class OpenDriveApi {
     const res = await fetch(`${this.baseUrl}${path}`, { ...init, headers });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
+      if (res.status === 401 && this.isPasskeySession) {
+        window.dispatchEvent(new CustomEvent("opendrive:expired", { detail: this.token }));
+      }
       throw new ApiError(res.status, data);
     }
     return data as T;
+  }
+
+  get isPasskeySession() {
+    return this.token.startsWith("od_session_");
+  }
+
+  async signInWithPasskey(remember: boolean) {
+    const optionsJSON = await this.request<PublicKeyCredentialRequestOptionsJSON>("/v1/auth/login/options", { method: "POST" });
+    const response = await startAuthentication({ optionsJSON });
+    const { marker } = await this.request<{ marker: string }>("/v1/auth/login/verify", {
+      method: "POST", body: JSON.stringify({ response, remember }),
+    });
+    // Confirm the browser accepted the HttpOnly cookie before showing files.
+    await new OpenDriveApi(this.baseUrl, marker).workspace();
+    return marker;
+  }
+
+  async addPasskey(label: string) {
+    const optionsJSON = await this.request<PublicKeyCredentialCreationOptionsJSON>("/v1/auth/register/options", { method: "POST" });
+    const response = await startRegistration({ optionsJSON });
+    return this.request<{ ok: true }>("/v1/auth/register/verify", {
+      method: "POST", body: JSON.stringify({ response, label }),
+    });
+  }
+
+  passkeys() {
+    return this.request<{ passkeys: Passkey[]; current: string | null }>("/v1/auth/passkeys");
+  }
+
+  removePasskey(id: string) {
+    return this.request<{ ok: true }>("/v1/auth/passkeys/" + encodeURIComponent(id), { method: "DELETE" });
+  }
+
+  signOut() {
+    return this.request<{ ok: true }>("/v1/auth/logout", {
+      method: "POST", signal: AbortSignal.timeout(8000), keepalive: true,
+    });
   }
 
   status() {

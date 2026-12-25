@@ -358,10 +358,34 @@ export class DriveCoordinator extends DurableObject<Env> {
     });
   }
 
-  private broadcastJson(payload: unknown, exclude?: WebSocket): void {
+  // Hibernating sockets may outlive their login. Recheck passkey sessions on
+  // both reads and writes. A fan-out needs at most one D1 query, even with
+  // multiple open tabs. API key and mount sockets retain their existing flow.
+  private async activeSockets(sockets: WebSocket[]): Promise<WebSocket[]> {
+    const hashes = sockets.map((ws) => ws.deserializeAttachment()?.sessionHash as string | undefined);
+    const sessions = [...new Set(hashes.filter(Boolean))];
+    if (!sessions.length) return sockets;
+    const rows = await this.env.DB.prepare(
+      `SELECT s.session_hash FROM browser_sessions s
+       JOIN passkeys p ON p.id=s.passkey_id JOIN api_keys k ON k.id=p.key_id
+       WHERE s.session_hash IN (SELECT value FROM json_each(?))
+         AND s.expires_at>? AND k.revoked_at IS NULL`
+    ).bind(JSON.stringify(sessions), Date.now()).all<{session_hash: string}>();
+    const valid = new Set(rows.results.map((row) => row.session_hash));
+    return sockets.filter((ws, i) => {
+      const hash = hashes[i];
+      if (!hash || valid.has(hash)) return true;
+      try { ws.close(4001, "Sign in again"); } catch { /* Already closed. */ }
+      return false;
+    });
+  }
+
+  private async broadcastJson(payload: unknown, exclude?: WebSocket): Promise<void> {
     const serialized = JSON.stringify(payload);
-    for (const ws of this.ctx.getWebSockets()) {
-      if (exclude && ws === exclude) continue;
+    const receivers = this.ctx.getWebSockets().filter((ws) => ws !== exclude);
+    // A temporary D1 error must neither leak a broadcast nor fail a committed write.
+    const active = await this.activeSockets(receivers).catch(() => []);
+    for (const ws of active) {
       try {
         ws.send(serialized);
       } catch {
@@ -1102,7 +1126,7 @@ export class DriveCoordinator extends DurableObject<Env> {
     );
 
     const presence = await this.listPresence();
-    this.broadcastJson({ type: "presence.update", presence });
+    await this.broadcastJson({ type: "presence.update", presence });
     return presence;
   }
 
@@ -1181,7 +1205,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       updated_at: now,
     };
 
-    this.broadcastJson({ type: "comment.updated", action: "created", thread });
+    await this.broadcastJson({ type: "comment.updated", action: "created", thread });
     return thread;
   }
 
@@ -1233,7 +1257,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       updated_at: now,
     };
 
-    this.broadcastJson({ type: "comment.updated", action: "replied", thread: updated });
+    await this.broadcastJson({ type: "comment.updated", action: "replied", thread: updated });
     return updated;
   }
 
@@ -1261,7 +1285,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       updated_at: now,
     };
 
-    this.broadcastJson({ type: "comment.updated", action: "status", thread: updated });
+    await this.broadcastJson({ type: "comment.updated", action: "status", thread: updated });
     return updated;
   }
 
@@ -1331,7 +1355,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       updated_at: now,
     };
 
-    this.broadcastJson({ type: "blackboard.updated", action: "set", entry });
+    await this.broadcastJson({ type: "blackboard.updated", action: "set", entry });
     return entry;
   }
 
@@ -1342,7 +1366,7 @@ export class DriveCoordinator extends DurableObject<Env> {
     if (!existing) return { deleted: false };
 
     this.ctx.storage.sql.exec("DELETE FROM swarm_blackboard WHERE key = ?", key);
-    this.broadcastJson({ type: "blackboard.updated", action: "deleted", key });
+    await this.broadcastJson({ type: "blackboard.updated", action: "deleted", key });
     return { deleted: true };
   }
 
@@ -1390,7 +1414,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       );
     }
 
-    this.broadcastJson(fullEvent);
+    await this.broadcastJson(fullEvent);
     return fullEvent;
   }
 
@@ -1534,10 +1558,13 @@ export class DriveCoordinator extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
+    const sessionHash = request.headers.get("X-OpenDrive-Session-Hash");
+    if (sessionHash) server.serializeAttachment({ sessionHash });
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!(await this.activeSockets([ws])).length) return;
     if (typeof message !== "string") return;
     if (message === "ping") {
       ws.send("pong");
@@ -1565,7 +1592,7 @@ export class DriveCoordinator extends DurableObject<Env> {
     }
 
     if (parsed.type === "doc.sync") {
-      this.broadcastJson(
+      await this.broadcastJson(
         {
           type: "doc.sync",
           path: typeof parsed.path === "string" ? parsed.path : "",
