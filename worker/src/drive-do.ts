@@ -442,7 +442,7 @@ export class DriveCoordinator extends DurableObject<Env> {
       )
       .toArray()[0];
 
-    const current = existing ? existing.revision : (params.knownRevision ?? 0);
+    const current = Math.max(existing?.revision ?? 0, params.knownRevision ?? 0);
 
     if (
       params.expectedRevision !== undefined &&
@@ -467,11 +467,12 @@ export class DriveCoordinator extends DurableObject<Env> {
   }
 
   async syncRevision(params: { documentId: string; revision: number }): Promise<void> {
+    // Restoring an older snapshot must not reuse a historical revision number.
     const now = new Date().toISOString();
     this.ctx.storage.sql.exec(
       `INSERT INTO doc_revisions (document_id, revision, updated_at)
        VALUES (?, ?, ?)
-       ON CONFLICT(document_id) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at`,
+       ON CONFLICT(document_id) DO UPDATE SET revision = MAX(doc_revisions.revision, excluded.revision), updated_at = excluded.updated_at`,
       params.documentId,
       params.revision,
       now

@@ -40,18 +40,32 @@ export async function webConnector(page, base, button) {
   const {client_id} = await registration.json();
   const approve = await page.context().newPage();
   await approve.route("https://**/*", route => route.fulfill({status:200,contentType:"text/plain",body:"Local test redirect"}));
-  async function decision(allow, edit = false) {
+  async function decision(allow, edit = false, scope = "files offline_access") {
     const code_verifier = randomBytes(32).toString("base64url");
     const state = randomBytes(16).toString("hex");
     const query = new URLSearchParams({
       client_id, redirect_uri, resource, state, response_type:"code", scope:"files offline_access",
       code_challenge_method:"S256", code_challenge:createHash("sha256").update(code_verifier).digest("base64url"),
     });
+    if (scope === null) query.delete("scope");
+    else query.set("scope", scope);
     const auth = await approve.goto(issuer.authorization_endpoint + "?" + query);
+    if (scope === "offline_access") return assert.equal(auth.status(),400);
     assert.equal(auth.status(), 200);
     assert.equal(auth.headers()["x-frame-options"], "DENY");
     await approve.getByRole("heading", {name:"Share files with chatgpt.com?"}).waitFor();
-    if (allow && !edit) assert.equal(await button(approve,"No time limit").getAttribute("aria-pressed"), "true");
+    if (scope === "files") {
+      await approve.getByText(/15 minutes · This app did not request renewal/).waitFor();
+      assert.equal(await button(approve,"No time limit").count(), 0);
+      await approve.getByText("Active passes for chatgpt.com (1)").waitFor();
+    } else if (allow && !edit) {
+      assert.equal(await button(approve,"No time limit").getAttribute("aria-pressed"), "true");
+    }
+    if (allow && (edit || scope === "files")) {
+      assert.ok(await button(approve,"Allow access").isDisabled());
+      await approve.getByRole("combobox",{name:"Drive"}).selectOption({index:1});
+      assert.ok(await button(approve,"Allow access").isEnabled());
+    }
     if (edit) {
       await button(approve, "Read & edit").click();
       await button(approve, "1h").click();
@@ -99,19 +113,33 @@ export async function webConnector(page, base, button) {
   assert.equal((await rpc(refreshed.access_token,"tools/list")).status,401);
   await exchange({grant_type:"refresh_token",refresh_token:refreshed.refresh_token},400);
   await decision(false);
-  const writer = await exchange(await decision(true,true));
+  await decision(false,false,"offline_access");
+  const writer = await exchange(await decision(true,true,null));
   assert.equal((await call(writer.access_token,"write_file",{path:"Notes/first.md",content:"Hello"})).result.isError,false);
   assert.equal((await call(writer.access_token,"write_file",{path:"elsewhere.md",content:"Denied"})).result.isError,true);
   const files = JSON.parse((await call(writer.access_token,"list_files")).result.content[0].text).files;
   assert.deepEqual(files.map(f=>f.path),["Notes/first.md"]);
+  const short = await exchange(await decision(true,false,"files"));
+  assert.ok(!short.refresh_token && short.expires_in <= 900);
+  assert.equal((await rpc(short.access_token,"tools/list")).status,200);
+  await exchange({grant_type:"refresh_token",refresh_token:writer.refresh_token,scope:"offline_access"},400);
   await approve.close();
 
   await button(page,"Connect AI").click();
   await button(page,"Developer tools").click();
+  await page.locator(".tool-card").filter({hasText:"Grok Build"}).click();
+  assert.ok(await button(page,"Test MCP live").isDisabled());
   await button(page,"No time limit").click();
   await button(page,"Mint pass & fill setup").click();
   await page.locator(".minted-pass-status").getByText(/No time limit/).waitFor();
+  const dev = page.locator(".connect-ai-page");
+  await dev.locator(".magic-prompt-preview").waitFor();
+  assert.doesNotMatch((await dev.locator("pre").allTextContents()).join(" "), /od_(?:key|sbx)_[A-Za-z0-9_-]{16}/);
+  assert.equal(await dev.locator('a[href^="cursor:"], a[href*="od_sbx_"], a[href*="od_key_"]').count(), 0);
+  await button(page,"Test MCP live").click();
+  await page.getByRole("button",{name:/MCP Live ·/}).waitFor();
   await button(page,"Revoke").click();
   await button(page,"Mint pass & fill setup").waitFor();
-  console.log("PASS web OAuth discovery, consent, denial, renewal, scoped editing, revocation and no-limit developer pass");
+  assert.ok(await button(page,"Test MCP live").isDisabled());
+  console.log("PASS OAuth scopes, consent, renewal, editing, revocation, credential-free prompts and developer pass checks");
 }

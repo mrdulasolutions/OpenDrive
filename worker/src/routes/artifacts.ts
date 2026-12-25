@@ -1,11 +1,12 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { commitFilesToArtifactsRepo, type CommitArtifactsFile } from "../artifacts-git";
-import { canWrite, sha256Hex } from "../auth";
-import { postWriteIndexing } from "../governance";
+import { canWrite, checkSandboxWriteAllowed } from "../auth";
+import { checkApprovalGate, checkFolderAcl, postWriteIndexing } from "../governance";
 import { extractOutline } from "../outline";
 import { scanForSecretsAndPii } from "../secrets-guard";
-import { inferMimeAndBinary, normalizePath, splitPath, type FileRecord } from "../types";
+import { inferMimeAndBinary, normalizePath, type FileRecord } from "../types";
 import type { AppBindings, AppContext, AppVariables } from "./helpers";
 import { recordAudit, resolveDrive } from "./helpers";
 
@@ -1601,9 +1602,8 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
   if (!canWrite(auth)) {
     return c.json({ error: "read_only", message: "Token does not have write permissions." }, 403);
   }
-  // Merging writes the fork's whole tree into the drive, bypassing folder
-  // scope, protected agent files, ACLs and locks. Agents (sandbox tokens)
-  // may open proposals; only a workspace API key may merge them.
+  // A merge can affect the entire drive. Only workspace keys may merge,
+  // and the target path must still allow writes.
   if (auth.tokenType === "sandbox_token") {
     return c.json(
       { error: "forbidden", message: "Sandbox tokens cannot merge proposals; ask a workspace member to review and merge." },
@@ -1629,6 +1629,7 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
     return c.json({ error: "conflict", message: `Proposal is already ${row.status}.` }, 409);
   }
 
+  class TargetChanged extends Error {}
   const syncedFiles: string[] = [];
   let revokedTokens = 0;
 
@@ -1653,96 +1654,23 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
 
             const bytes = new Uint8Array(await blob.arrayBuffer());
             const { format, isBinary } = inferMimeAndBinary(normPath, blob.type || undefined);
-            const { folderId, filename } = splitPath(normPath);
-            const hash = await sha256Hex(bytes);
-            const now = new Date().toISOString();
-
+            if (!checkSandboxWriteAllowed(auth, row.drive_id, normPath).allowed ||
+                !(await checkFolderAcl(c.env.DB, auth, row.drive_id, normPath, "write")).allowed ||
+                (await checkApprovalGate(c.env.DB, auth, row.drive_id, normPath, "write")).required) {
+              throw new TargetChanged("The drive policy requires a separate review for this file.");
+            }
             const existing = await c.env.DB.prepare(
               "SELECT * FROM files WHERE drive_id = ? AND path = ? AND deleted_at IS NULL"
             )
               .bind(row.drive_id, normPath)
               .first<FileRecord>();
 
-            const docId = existing
-              ? existing.document_id
-              : `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-
-            const claim = await stub.claimRevision({
-              documentId: docId,
-              allowStale: true,
-              knownRevision: existing?.revision ?? 0,
-            });
-            const rev = claim.nextRevision;
-            const r2Key = `drives/${row.drive_id}/docs/${docId}/r${rev}`;
-
-            await c.env.BLOBS.put(r2Key, bytes, {
-              httpMetadata: { contentType: format },
-              customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
-            });
-
-            if (existing) {
-              await c.env.DB.batch([
-                c.env.DB.prepare(
-                  `UPDATE files
-                   SET format = ?, is_binary = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-                   WHERE document_id = ?`
-                ).bind(format, isBinary ? 1 : 0, bytes.byteLength, rev, hash, r2Key, now, docId),
-                c.env.DB.prepare(
-                  `INSERT INTO file_revisions
-                   (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-                ).bind(
-                  crypto.randomUUID(),
-                  docId,
-                  row.drive_id,
-                  rev,
-                  bytes.byteLength,
-                  hash,
-                  r2Key,
-                  auth.actor,
-                  `merged proposal ${row.id} from ${row.fork_repo}`,
-                  now
-                ),
-              ]);
-            } else {
-              await c.env.DB.batch([
-                c.env.DB.prepare(
-                  `INSERT INTO files
-                   (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-                ).bind(
-                  docId,
-                  row.drive_id,
-                  normPath,
-                  filename,
-                  folderId,
-                  format,
-                  isBinary ? 1 : 0,
-                  bytes.byteLength,
-                  rev,
-                  hash,
-                  r2Key,
-                  now,
-                  now
-                ),
-                c.env.DB.prepare(
-                  `INSERT INTO file_revisions
-                   (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-                ).bind(
-                  crypto.randomUUID(),
-                  docId,
-                  row.drive_id,
-                  rev,
-                  bytes.byteLength,
-                  hash,
-                  r2Key,
-                  auth.actor,
-                  `merged proposal ${row.id} from ${row.fork_repo}`,
-                  now
-                ),
-              ]);
-            }
+            const updatedFile = await saveRevision(c.env, {
+              driveId: row.drive_id, path: normPath, existing, format, isBinary, actor: auth.actor,
+              summary: `merged proposal ${row.id} from ${row.fork_repo}`,
+            }, bytes);
+            if (!updatedFile) throw new TargetChanged("A file changed during the merge. Review the applied files before retrying.");
+            const { document_id: docId, revision: rev } = updatedFile;
 
             await stub.publishEvent({
               type: existing ? "file.updated" : "file.created",
@@ -1770,13 +1698,7 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
               outlineJson,
             });
 
-            const updatedFile = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-              .bind(docId)
-              .first<FileRecord>();
-            if (updatedFile) {
-              runInBackground(c, postWriteIndexing(c.env, row.drive_id, updatedFile, bytes));
-            }
-
+            runInBackground(c, postWriteIndexing(c.env, row.drive_id, updatedFile, bytes));
             syncedFiles.push(normPath);
           }
         }
@@ -1793,6 +1715,7 @@ artifactRoutes.post("/proposals/:id/merge", async (c) => {
       }
     });
   } catch (err) {
+    if (err instanceof TargetChanged) return c.json({error:"conflict", message:err.message, synced_files:syncedFiles},409);
     return handleArtifactsError(c, err);
   }
 

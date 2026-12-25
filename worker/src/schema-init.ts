@@ -414,6 +414,12 @@ const SCHEMA_STATEMENTS: string[] = [
     key_id TEXT NOT NULL REFERENCES api_keys(id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_pass_issuer ON sandbox_issuers(key_id)`,
+  // 0010: Serialize OAuth decisions across concurrent requests.
+  `CREATE TABLE IF NOT EXISTS oauth_decisions (
+    handle_hash TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_oauth_decision_expiry ON oauth_decisions(expires_at)`,
 ];
 
 let schemaReadyPromise: Promise<void> | null = null;
@@ -423,11 +429,11 @@ async function runSchemaBootstrap(db: D1Database): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM sqlite_master
-       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets', 'sandbox_issuers')`
+       WHERE type = 'table' AND name IN ('organizations', 'pending_invites', 'drive_policies', 'artifact_proposals', 'finder_requests', 'passkeys', 'passkey_challenges', 'browser_sessions', 'browser_tickets', 'sandbox_issuers', 'oauth_decisions')`
     )
     .first<{ cnt: number }>();
 
-  if (existing && existing.cnt >= 10) {
+  if (existing && existing.cnt >= 11) {
     return;
   }
 

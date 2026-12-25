@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { Drive, OpenDriveApi } from "../api";
+import { useEffect, useState } from "react";
+import type { Drive, OpenDriveApi, SandboxTokenEntry } from "../api";
 import { IconShield } from "../icons";
 import { LogoClaude, LogoGrokBuild, LogoMcpGeneric, LogoOpenAI } from "./BrandLogos";
 import { CopyButton } from "./CopyButton";
@@ -38,6 +38,10 @@ type Access = { drive_id: string; folder_prefix: string; access: "read" | "read_
 type Consent = { host: string; domain?: string; handle: string; scope: string[] };
 export const draftKey = "opendrive_web_draft";
 
+function clearDraft() {
+  try { localStorage.removeItem(draftKey); } catch { /* Storage may be blocked. */ }
+}
+
 function defaults(id: string): Access {
   return { drive_id: id, folder_prefix: "", access: "read", duration: 14400 };
 }
@@ -45,11 +49,13 @@ function defaults(id: string): Access {
 // A short-lived preference for the approval tab. It carries no credential and
 // never grants access. The user still sees and approves the full selection.
 function initialAccess(drives: Drive[], consent: Consent, canEdit: boolean): Access {
-  const fallback = defaults(drives[0]?.id || "");
+  // A lost or mismatched draft must never silently broaden access to the
+  // first drive. Require a deliberate selection on the approval screen.
+  const fallback = defaults("");
   try {
     const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
-    if (draft && draft.until <= Date.now()) localStorage.removeItem(draftKey);
-    if (draft?.until > Date.now() && (draft.host === consent.host || draft.host === "Remote MCP") &&
+    if (draft && draft.until <= Date.now()) clearDraft();
+    if (draft?.until > Date.now() && draft.host === consent.host &&
         drives.some((drive) => drive.id === draft.drive_id) &&
         aiDurations.some((option) => option.seconds === draft.duration) &&
         typeof draft.folder_prefix === "string") {
@@ -60,8 +66,8 @@ function initialAccess(drives: Drive[], consent: Consent, canEdit: boolean): Acc
   return fallback;
 }
 
-function AccessForm({ drives, value, change, canEdit }: {
-  drives: Drive[]; value: Access; change: (v: Access) => void; canEdit: boolean;
+function AccessForm({ drives, value, change, canEdit, renewable = true }: {
+  drives: Drive[]; value: Access; change: (v: Access) => void; canEdit: boolean; renewable?: boolean;
 }) {
   return (
     <>
@@ -69,6 +75,7 @@ function AccessForm({ drives, value, change, canEdit }: {
         <label className="field">
           <span>Drive</span>
           <select value={value.drive_id} onChange={(e) => change({ ...value, drive_id: e.target.value, folder_prefix: "" })}>
+            {!value.drive_id && <option value="" disabled>Choose a drive</option>}
             {drives.map((d) => <option value={d.id} key={d.id}>{d.name}</option>)}
           </select>
         </label>
@@ -90,7 +97,8 @@ function AccessForm({ drives, value, change, canEdit }: {
         <div className="pass-field">
           <label>Access duration</label>
           <div className="pill-choice-row">
-            {aiDurations.map(({ label, seconds }) =>
+            {!renewable && <span>15 minutes · This app did not request renewal.</span>}
+            {renewable && aiDurations.map(({ label, seconds }) =>
               <button key={seconds} type="button" className={`pill-choice ${value.duration === seconds ? "active" : ""}`}
                 aria-pressed={value.duration === seconds}
                 onClick={() => change({ ...value, duration: seconds })}>{label}</button>
@@ -129,7 +137,7 @@ export function WebConnect({ drives, activeDrive, canEdit, manage }: {
               className={`tool-card ${client === c ? "active" : ""}`}
               onClick={() => {
                 if (c === client) return;
-                localStorage.removeItem(draftKey);
+                clearDraft();
                 select(c);
                 change(defaults(access.drive_id));
               }}>
@@ -180,7 +188,21 @@ export function WebConsent({ api, workspace, drives, consent }: {
   drives: Drive[]; consent: Consent;
 }) {
   const canEdit = workspace.role !== "read";
-  const [access, change] = useState(() => initialAccess(drives, consent, canEdit));
+  const renewable = consent.scope.includes("offline_access");
+  const [access, change] = useState(() => {
+    const draft = initialAccess(drives, consent, canEdit);
+    return renewable ? draft : { ...draft, duration: 900 };
+  });
+  const [existing, setExisting] = useState<SandboxTokenEntry[]>([]);
+  useEffect(() => {
+    if (workspace.token_type !== "api_key") return;
+    let open = true;
+    api.listSandboxTokens().then(({sandbox_tokens}) => {
+      if (open) setExisting(sandbox_tokens.filter((t) => t.name === consent.host + " (web)" &&
+        !t.revoked_at && (!t.expires_at || Date.parse(t.expires_at) > Date.now())));
+    }).catch(() => { /* The independent-grant reminder always stays visible. */ });
+    return () => { open = false; };
+  }, [api, consent.host, workspace.token_type]);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
   const folder = access.folder_prefix.trim();
@@ -189,7 +211,7 @@ export function WebConsent({ api, workspace, drives, consent }: {
     setBusy(true);
     try {
       const result = await api.decideWebAccess({ ...access, folder_prefix: folder, approve, handle: consent.handle });
-      localStorage.removeItem(draftKey);
+      clearDraft();
       window.location.replace(result.redirect);
     } catch (err) {
       fail(err instanceof Error ? err.message : "Could not connect. Start again in your AI app.");
@@ -204,8 +226,20 @@ export function WebConsent({ api, workspace, drives, consent }: {
           <p>Only allow access if you started this request and trust <strong>{consent.host}</strong>.
             {consent.domain && <> The app is from <strong>{consent.domain}</strong>.</>} You’re signed in to {workspace.name}.</p>
         </div>
-        <AccessForm value={access} change={change} drives={drives} canEdit={canEdit} />
-        <p className="muted">This site can read and keep copies of {folder ? <>files under <strong>{folder}/</strong></> : <strong>all allowed files on this drive</strong>}. The connection can renew while the pass is active.</p>
+        {!access.drive_id && <div className="info-note">Choose a drive and check the folder before allowing access.</div>}
+        <AccessForm value={access} change={change} drives={drives} canEdit={canEdit} renewable={renewable} />
+        <p className="muted">This site can read and keep copies of {folder ? <>files under <strong>{folder}/</strong></> : <strong>all allowed files on this drive</strong>}. {renewable && "The connection can renew while the pass is active."}</p>
+        <div className="muted">
+          Each approval creates a separate pass. Earlier passes keep their permissions until they expire or you turn them off.
+          {existing.length > 0 && <details open>
+            <summary>Active passes for {consent.host} ({existing.length})</summary>
+            <ul>{existing.map((t) => <li key={t.id}>
+              {drives.find((d) => d.id === t.drive_id)?.name} · {t.folder_prefix || "All folders"} ·{" "}
+              {t.access === "read" ? "Read only" : "Read & edit"} · {t.expires_at ? "Expires " + new Date(t.expires_at).toLocaleString() : "No time limit"}
+              {" · "}{t.created_by} · {new Date(t.created_at).toLocaleString()}
+            </li>)}</ul>
+          </details>}
+        </div>
         {consent.scope.length > 0 && <details className="muted"><summary>Technical details</summary>
           <small>Requested OAuth scopes · {consent.scope.join(", ")}</small>
         </details>}
@@ -214,7 +248,7 @@ export function WebConsent({ api, workspace, drives, consent }: {
         {error && <div role="alert" className="alert alert-error">{error}</div>}
         <div className="web-consent-actions">
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => decide(false)}>Deny</button>
-          <button type="button" className="btn btn-primary" disabled={busy || !!error || !valid || !access.drive_id || workspace.token_type !== "api_key"} onClick={() => decide(true)}>Allow access</button>
+          <button type="button" className="btn btn-primary" disabled={busy || !!error || !valid || !drives.some((d) => d.id === access.drive_id) || workspace.token_type !== "api_key"} onClick={() => decide(true)}>Allow access</button>
         </div>
       </section>
     </main>

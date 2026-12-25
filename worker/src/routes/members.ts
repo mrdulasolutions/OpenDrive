@@ -10,6 +10,12 @@ export const memberRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVari
 
 // Member API keys use the reserved user:<email> name. Revoke dependent
 // temporary grants on a role change, including mounts and SSO-issued passes.
+function cancelPendingMounts(db: D1Database, workspace: string, email: string) {
+  return db.prepare(`DELETE FROM finder_requests WHERE workspace_id=? AND state='pending'
+    AND key_id IN (SELECT id FROM api_keys WHERE workspace_id=? AND name=?)`)
+    .bind(workspace, workspace, "user:" + email);
+}
+
 function revokeMemberPasses(db: D1Database, workspace: string, email: string, now: string) {
   return db.prepare(
     `UPDATE sandbox_tokens SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL
@@ -206,6 +212,7 @@ memberRoutes.post("/members/invite", async (c) => {
     ).bind(inviteId, auth.workspaceId, userId, email, displayName, role, inviteHash, auth.actor, inviteExpires, now),
     db.prepare("UPDATE api_keys SET role=? WHERE workspace_id=? AND name=? AND revoked_at IS NULL")
       .bind(role, auth.workspaceId, "user:" + email),
+    cancelPendingMounts(db, auth.workspaceId, email),
     revokeMemberPasses(db, auth.workspaceId, email, now),
   ];
   const inviteUrl = new URL(c.req.url).origin + "/?invite=" + encodeURIComponent(inviteToken);
@@ -328,6 +335,7 @@ memberRoutes.patch("/members/:memberId", async (c) => {
     db.prepare(`UPDATE pending_invites SET role=? WHERE workspace_id=? AND user_id=? AND accepted_at IS NULL
       AND EXISTS (SELECT 1 FROM workspace_members WHERE id=?)`)
       .bind(body.role,auth.workspaceId,member.user_id,memberId),
+    cancelPendingMounts(db, auth.workspaceId, member.email),
     revokeMemberPasses(db, auth.workspaceId, member.email, new Date().toISOString()),
   ]);
 
@@ -362,6 +370,7 @@ memberRoutes.delete("/members/:memberId", async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM pending_invites WHERE workspace_id=? AND accepted_at IS NULL
       AND user_id=(SELECT user_id FROM workspace_members WHERE id=?)`).bind(auth.workspaceId, memberId),
+    cancelPendingMounts(c.env.DB, auth.workspaceId, row.email),
     revokeMemberPasses(c.env.DB, auth.workspaceId, row.email, now),
     c.env.DB.prepare("DELETE FROM workspace_members WHERE id = ?").bind(memberId),
     c.env.DB.prepare(

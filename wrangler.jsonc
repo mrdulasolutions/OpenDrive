@@ -21,6 +21,9 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/v1/*", "/s/*", "/mcp", "/mcp/*", "/oauth/*", "/.well-known/*", "/health"]
   },
+  "ratelimits": [
+    { "name": "OAUTH_LIMIT", "namespace_id": "802401", "simple": { "limit": 60, "period": 60 } }
+  ],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "d1_databases": [
     {

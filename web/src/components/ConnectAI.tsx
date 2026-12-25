@@ -66,14 +66,6 @@ interface LiveTestState {
   error?: string;
 }
 
-
-function toBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
-}
-
 function downloadTextFile(filename: string, content: string, mime = "application/json") {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -135,7 +127,6 @@ function DeveloperConnect({
   const [showAgentRules, setShowAgentRules] = useState(false);
   const [showAllTools, setShowAllTools] = useState(false);
   const [liveTest, setLiveTest] = useState<LiveTestState>({ status: "idle" });
-  const [openedAt] = useState<number>(() => Date.now());
 
   const driveSlug = activeDrive?.slug || "default";
   const driveId = activeDrive?.id || "default";
@@ -176,7 +167,7 @@ function DeveloperConnect({
     logo: React.ReactNode;
   }> = [
     { id: "claude", label: "Claude Code", sub: "Anthropic CLI", badge: "1-line setup", logo: <LogoClaude size={19} /> },
-    { id: "grok", label: "Grok Build", sub: "xAI IDE & CLI", badge: "1-click install", logo: <LogoGrokBuild size={18} /> },
+    { id: "grok", label: "Grok Build", sub: "xAI IDE & CLI", badge: "JSON / CLI", logo: <LogoGrokBuild size={18} /> },
     { id: "codex", label: "Codex", sub: "OpenAI CLI", badge: "1-line setup", logo: <LogoOpenAI size={18} /> },
     { id: "antigravity", label: "Antigravity", sub: "Google agent", badge: "Cloud MCP", logo: <LogoAntigravity size={19} /> },
     { id: "hermes", label: "Hermes", sub: "Nous Research", badge: "YAML / CLI", logo: <LogoHermes size={19} /> },
@@ -190,27 +181,20 @@ function DeveloperConnect({
   const activeMeta = tools.find((t) => t.id === tool)!;
 
   const latestAiEvent = useMemo(() => {
-    for (const ev of events) {
-      const ts = Date.parse(ev.timestamp);
-      if (Number.isFinite(ts) && ts >= openedAt - 2000) {
-        if (
-          ev.actor.startsWith("sandbox:") ||
-          ev.path.toLowerCase().includes("hello-from-ai") ||
-          ev.type === "file.created" ||
-          ev.type === "file.updated" ||
-          ev.type === "file.merged"
-        ) {
-          return ev;
-        }
-      }
-    }
-    return null;
-  }, [events, openedAt]);
+    if (credMode !== "pass" || !mintedPass) return null;
+    return events.find((ev) => ev.actor === "sandbox:" + mintedPass.name &&
+      ev.drive_id === mintedPass.drive_id && Date.parse(ev.timestamp) >= Date.parse(mintedPass.created_at) &&
+      ["file.created", "file.updated", "file.merged"].includes(ev.type)) || null;
+  }, [events, credMode, mintedPass]);
+
+  // Clipboard and downloads are explicit configuration exports. Do not render
+  // the credential on screen or put it in any link or prompt.
+  const preview = (config: string) => rawActiveSecret ? config.replaceAll(rawActiveSecret, "••••••••") : config;
 
   async function handleMintPass() {
     setMinting(true);
     try {
-      const passName = `${tool}-${driveSlug}`;
+      const passName = `${tool}-${driveSlug}-${crypto.randomUUID().slice(0, 8)}`;
       const res = await api.createSandboxToken({
         drive_id: driveId,
         folder_prefix: folderPrefix.trim(),
@@ -218,6 +202,7 @@ function DeveloperConnect({
         access: accessLevel,
         ttl_seconds: ttlSeconds,
       });
+      setLiveTest({status: "idle"});
       setMintedPass(res.sandbox_token);
       setCredMode("pass");
       onNotify(
@@ -236,6 +221,8 @@ function DeveloperConnect({
     try {
       await api.revokeSandboxToken(mintedPass.id);
       setMintedPass(null);
+      setLiveTest({status: "idle"});
+      setTtlSeconds(14400);
       onNotify("success", "Drive pass revoked.");
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Could not revoke pass.");
@@ -243,7 +230,7 @@ function DeveloperConnect({
   }
 
   async function runLiveMcpTest() {
-    const testSecret = rawActiveSecret || apiKey;
+    const testSecret = rawActiveSecret;
     if (!testSecret) {
       setLiveTest({ status: "error", error: "No key available to run the check." });
       return;
@@ -285,6 +272,7 @@ function DeveloperConnect({
         result?: { tools?: Array<{ name: string; description: string }> };
       };
 
+      if (!listRes.ok || !listData.result?.tools?.length) throw new Error("The server returned no MCP tools.");
       const filesRes = await fetch(`${origin}/mcp`, {
         method: "POST",
         headers,
@@ -292,26 +280,16 @@ function DeveloperConnect({
           jsonrpc: "2.0",
           id: 3,
           method: "tools/call",
-          params: { name: "list_files", arguments: { drive_id: driveSlug, limit: 100 } },
+          params: { name: "list_files", arguments: { drive_id: driveId, limit: 100 } },
         }),
       });
       const filesRpc = (await filesRes.json()) as {
         result?: { content?: Array<{ text?: string }>; isError?: boolean };
       };
-      let fileCount = 0;
-      if (filesRpc.result?.isError) {
-        const msg = filesRpc.result.content?.[0]?.text || "Token denied access to this drive.";
-        throw new Error(msg);
-      }
-      const textPayload = filesRpc.result?.content?.[0]?.text;
-      if (textPayload) {
-        try {
-          const parsed = JSON.parse(textPayload) as { files?: unknown[] };
-          fileCount = Array.isArray(parsed.files) ? parsed.files.length : 0;
-        } catch {
-          // ignore
-        }
-      }
+      if (!filesRes.ok || filesRpc.result?.isError) throw new Error("The selected credential could not list this drive.");
+      const payload = JSON.parse(filesRpc.result?.content?.[0]?.text || "{}") as {files?: unknown[]};
+      if (!Array.isArray(payload.files)) throw new Error("The server returned an invalid file list.");
+      const fileCount = payload.files.length;
 
       const latencyMs = Math.max(1, Math.round(performance.now() - started));
       setLiveTest({
@@ -349,11 +327,8 @@ function DeveloperConnect({
     },
   };
 
-  // Grok Build (IDE deeplink + mcp.json + CLI)
+  // Grok Build accepts local configuration. Never put bearer credentials in a launch URL.
   const grokInnerObj = setupMode === "remote" ? remoteServerObj : cliServerObj;
-  const grokDeeplink = `cursor://anysphere.cursor-deeplink/mcp/install?name=opendrive&config=${encodeURIComponent(
-    toBase64Utf8(JSON.stringify(grokInnerObj))
-  )}`;
   const grokMcpJson = JSON.stringify({ mcpServers: { opendrive: grokInnerObj } }, null, 2);
   const grokCliCmd =
     setupMode === "remote"
@@ -531,22 +506,7 @@ asyncio.run(main())`;
     ? `folder "${folderPrefix.trim()}" in the "${driveName}" drive`
     : `the "${driveName}" drive (slug: "${driveSlug}")`;
 
-  const magicSetupPrompt = `Connect yourself to my ${appLabel} workspace so we can share files together.
-
-- Remote MCP endpoint (Streamable HTTP): ${mcpUrl}
-- Auth header: Authorization: Bearer ${shownSecret}
-- Default drive: ${driveSlug} (${scopeHint})
-
-Please do these 3 quick steps:
-1. Add this MCP server as "opendrive" in your MCP config (or run the setup command for ${activeMeta.label}).
-2. Call orient or list_files on drive "${driveSlug}" to verify you can see my files.
-3. ${
-    accessLevel === "read"
-      ? `Tell me how many files you see and summarize what's in "${driveName}".`
-      : `Create a tiny file called "${
-          folderPrefix.trim() ? `${folderPrefix.trim().replace(/^\/+|\/+$/g, "")}/` : ""
-        }hello-from-ai.md" with a short hello note so my ${appLabel} dashboard lights up green, then tell me what's in "${driveName}".`
-  }`;
+  const checkPrompt = `Use the OpenDrive connection already set up for ${activeMeta.label}. Call list_files on drive "${driveSlug}" and tell me how many files you can see in ${scopeHint}. If the connection is missing, ask me to finish setup in OpenDrive. Never request a password or key in chat.`;
 
   const agentPlaybookRule = `## ${appLabel} Shared Files (MCP: \`opendrive\`)
 - Default drive: \`${driveSlug}\`${folderPrefix.trim() ? ` (scoped to \`${folderPrefix.trim()}/\`)` : ""}
@@ -664,7 +624,7 @@ Please do these 3 quick steps:
             type="button"
             className={`btn btn-secondary btn-sm btn-test-mcp ${liveTest.status === "ok" ? "is-ok" : ""}`}
             onClick={runLiveMcpTest}
-            disabled={liveTest.status === "running" || (!apiKey && !hasRealSecret)}
+            disabled={liveTest.status === "running" || !hasRealSecret}
           >
             <IconSparkles size={14} />
             {liveTest.status === "running"
@@ -682,7 +642,7 @@ Please do these 3 quick steps:
           <div className="ai-live-left">
             <span className="ai-live-dot ok" />
             <div>
-              <strong>Your AI is connected!</strong>
+              <strong>Activity from this AI pass</strong>
               <span>
                 Just saw <code>{latestAiEvent.actor}</code> update <code>{latestAiEvent.path}</code> (v
                 {latestAiEvent.revision}).
@@ -794,14 +754,14 @@ Please do these 3 quick steps:
             <button
               type="button"
               className={credMode === "pass" ? "active" : ""}
-              onClick={() => setCredMode("pass")}
+              onClick={() => { setCredMode("pass"); setRevealKey(false); setLiveTest({ status: "idle" }); }}
             >
               <IconShield size={13} /> Safe pass
             </button>
             <button
               type="button"
               className={credMode === "workspace" ? "active" : ""}
-              onClick={() => setCredMode("workspace")}
+              onClick={() => { setCredMode("workspace"); setLiveTest({ status: "idle" }); }}
             >
               <IconKey size={13} /> Workspace key
             </button>
@@ -925,7 +885,7 @@ Please do these 3 quick steps:
               <input
                 type="checkbox"
                 checked={revealKey}
-                onChange={(e) => setRevealKey(e.target.checked)}
+                onChange={(e) => { setRevealKey(e.target.checked); setLiveTest({ status: "idle" }); }}
               />
               <span>Fill in my workspace key</span>
             </label>
@@ -933,7 +893,7 @@ Please do these 3 quick steps:
         )}
       </section>
 
-      {/* STEP 3: Connect in 1 click (Tool-specific magical card) */}
+      {/* STEP 3: Configure the chosen tool. */}
       <section className="surface-card connect-install-card">
         <div className="card-head">
           <div className="card-head-with-logo">
@@ -954,7 +914,7 @@ Please do these 3 quick steps:
                     ? "Run this one line in your terminal. Claude Code connects straight to your Cloudflare Worker."
                     : "Connects Claude Code through the local opendrive CLI binary.")}
                 {tool === "grok" &&
-                  "Click Install in Grok Build for automatic setup, run grok mcp add, or drop mcp.json into your project."}
+                  "Use the private MCP settings in Grok Build or run grok mcp add."}
                 {tool === "codex" &&
                   (setupMode === "remote"
                     ? "Run this in your terminal — Codex stores the server in ~/.codex/config.toml safely via env var."
@@ -1040,30 +1000,9 @@ Please do these 3 quick steps:
           </div>
         )}
 
-        {/* Special 1-Click Native Grok Build Deeplink Hero Bar */}
-        {tool === "grok" && (
-          <div className="cursor-deeplink-bar">
-            <div>
-              <strong>One-click install</strong>
-              <p className="muted">
-                Opens Grok Build and pre-fills OpenDrive in your MCP settings automatically
-                {!hasRealSecret ? " (mint a pass in Step 2 first so your key is pre-filled!)" : "."}
-              </p>
-            </div>
-            <div className="cursor-deeplink-btns">
-              <a href={grokDeeplink} className="btn btn-primary btn-sm">
-                <LogoGrokBuild size={14} /> Install in Grok Build
-              </a>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => downloadTextFile("mcp.json", grokMcpJson)}
-              >
-                <IconDownload size={14} /> Download mcp.json
-              </button>
-            </div>
-          </div>
-        )}
+        {hasRealSecret && <div className="info-note">
+          Copy and Download include the hidden credential. Use it only in your tool’s private settings. Keep it out of chat, screenshots and shared repositories.
+        </div>}
 
         <div className="code-block-shell">
           <div className="code-block-bar">
@@ -1087,7 +1026,7 @@ Please do these 3 quick steps:
               <CopyButton text={primarySnippet} variant="primary" />
             </div>
           </div>
-          <pre className="code-surface code-surface-attached">{primarySnippet}</pre>
+          <pre className="code-surface code-surface-attached">{preview(primarySnippet)}</pre>
         </div>
 
         {/* Alternate CLI / Config drawers per tool */}
@@ -1099,7 +1038,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Run in your terminal:</span>
                 <CopyButton text={grokCliCmd} />
               </div>
-              <pre className="code-surface">{grokCliCmd}</pre>
+              <pre className="code-surface">{preview(grokCliCmd)}</pre>
             </div>
           </details>
         )}
@@ -1112,7 +1051,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Set <code>OPENDRIVE_API_KEY</code> in your shell profile, then add:</span>
                 <CopyButton text={codexToml} />
               </div>
-              <pre className="code-surface">{codexToml}</pre>
+              <pre className="code-surface">{preview(codexToml)}</pre>
             </div>
           </details>
         )}
@@ -1125,7 +1064,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Run in terminal, then type <code>/reload-mcp</code> in your active Hermes session:</span>
                 <CopyButton text={hermesCliCmd} />
               </div>
-              <pre className="code-surface">{hermesCliCmd}</pre>
+              <pre className="code-surface">{preview(hermesCliCmd)}</pre>
             </div>
           </details>
         )}
@@ -1138,7 +1077,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Uses native <code>streamable-http</code> transport:</span>
                 <CopyButton text={openclawJson} />
               </div>
-              <pre className="code-surface">{openclawJson}</pre>
+              <pre className="code-surface">{preview(openclawJson)}</pre>
             </div>
           </details>
         )}
@@ -1151,7 +1090,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Sets <code>oauth: false</code> so OpenCode sends your Bearer header directly:</span>
                 <CopyButton text={opencodeJson} />
               </div>
-              <pre className="code-surface">{opencodeJson}</pre>
+              <pre className="code-surface">{preview(opencodeJson)}</pre>
             </div>
           </details>
         )}
@@ -1164,7 +1103,7 @@ Please do these 3 quick steps:
                 <span className="helper-text">Available across all OpenWork projects and skills:</span>
                 <CopyButton text={openworkCliCmd} />
               </div>
-              <pre className="code-surface">{openworkCliCmd}</pre>
+              <pre className="code-surface">{preview(openworkCliCmd)}</pre>
             </div>
           </details>
         )}
@@ -1188,16 +1127,16 @@ Please do these 3 quick steps:
               <IconSparkles size={18} />
             </div>
             <div>
-              <h3>Skip manual config — let your AI set itself up</h3>
+              <h3>Check your connection in chat</h3>
               <p className="muted">
-                Copy this one message and paste it straight into {activeMeta.label}. It will connect itself, verify your drive, and drop a quick hello note so you see it live.
+                After setup, paste this check into {activeMeta.label}. It contains no credentials.
               </p>
             </div>
           </div>
-          <CopyButton text={magicSetupPrompt} variant="primary" label="Copy magic prompt" />
+          <CopyButton text={checkPrompt} variant="primary" label="Copy check prompt" />
         </div>
 
-        <pre className="magic-prompt-preview">{magicSetupPrompt}</pre>
+        <pre className="magic-prompt-preview">{checkPrompt}</pre>
 
         <div className="magic-prompt-footer">
           <button

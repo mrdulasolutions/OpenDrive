@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { canAdmin, canWrite, generateSecretToken, sha256Hex } from "../auth";
-import { normalizeFolderPrefix, type ApiKeyRole, type SandboxAccess } from "../types";
+import { normalizeFolderPrefix, type ApiKeyRole, type AuthContext, type SandboxAccess } from "../types";
 import type { AppBindings, AppVariables } from "./helpers";
 import { recordAudit, resolveDrive } from "./helpers";
 
@@ -23,10 +23,10 @@ tokenRoutes.get("/keys", async (c) => {
   const rows = await c.env.DB.prepare(
     `SELECT id, workspace_id, name, prefix, role, created_at, last_used_at, revoked_at
      FROM api_keys
-     WHERE workspace_id = ?
+     WHERE workspace_id = ? AND (? OR id = ?)
      ORDER BY created_at DESC`
   )
-    .bind(auth.workspaceId)
+    .bind(auth.workspaceId, Number(canAdmin(auth)), auth.tokenId)
     .all();
 
   return c.json({ keys: rows.results });
@@ -39,12 +39,12 @@ tokenRoutes.post("/keys", async (c) => {
   }
 
   const body = await c.req.json<{ name?: string; role?: ApiKeyRole }>();
-  const name = (body.name || "").trim();
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
   if (/^user:/i.test(name)) return c.json({ error: "reserved_key_name", message: "Use a name without the user: prefix." }, 400);
   if (!name) {
     return c.json({ error: "bad_request", message: "Key name is required." }, 400);
   }
-  const role: ApiKeyRole = body.role || "read_write";
+  const role: ApiKeyRole = body.role ?? "read_write";
   if (!["read", "read_write", "admin"].includes(role)) {
     return c.json({ error: "bad_request", message: "Role must be read, read_write, or admin." }, 400);
   }
@@ -178,11 +178,12 @@ tokenRoutes.post("/drives/:driveId/lockdown", async (c) => {
   }
 
   const now = new Date().toISOString();
-  const res = await c.env.DB.prepare(
-    "UPDATE sandbox_tokens SET revoked_at = ? WHERE workspace_id = ? AND drive_id = ? AND revoked_at IS NULL"
-  )
-    .bind(now, auth.workspaceId, drive.id)
-    .run();
+  const [res] = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE sandbox_tokens SET revoked_at = ? WHERE workspace_id = ? AND drive_id = ? AND revoked_at IS NULL")
+      .bind(now, auth.workspaceId, drive.id),
+    c.env.DB.prepare("DELETE FROM finder_requests WHERE workspace_id=? AND drive_id=? AND state='pending'")
+      .bind(auth.workspaceId, drive.id),
+  ]);
 
   await recordAudit(c.env.DB, auth, "drive.lockdown", drive.id, drive.id, {
     revoked_sandbox_tokens: res.meta.changes ?? 0,
@@ -287,6 +288,16 @@ function revokeIssuedPasses(db: D1Database, workspace: string, keyId: string, no
      AND id IN (SELECT token_id FROM sandbox_issuers WHERE key_id=?)`).bind(now, workspace, keyId);
 }
 
+// Display names are not unique. Only trust a key ID, or the authenticated
+// SSO identity for passes issued through the network login.
+const managedPass = `workspace_id = ? AND (
+  ? OR id IN (SELECT token_id FROM sandbox_issuers WHERE key_id = ?)
+    OR (? AND created_by = ?)
+)`;
+function managementScope(auth: AuthContext) {
+  return [auth.workspaceId, Number(canAdmin(auth)), auth.tokenId, Number(auth.tokenId.startsWith("sso_")), auth.actor];
+}
+
 tokenRoutes.get("/sandbox-tokens", async (c) => {
   const auth = c.get("auth");
   if (auth.tokenType !== "api_key") {
@@ -297,10 +308,10 @@ tokenRoutes.get("/sandbox-tokens", async (c) => {
     `SELECT id, workspace_id, drive_id, folder_prefix, name, prefix, access, ttl_seconds,
             NULLIF(expires_at, '') AS expires_at, created_by, created_at, last_used_at, revoked_at
      FROM sandbox_tokens
-     WHERE workspace_id = ?
+     WHERE ${managedPass}
      ORDER BY created_at DESC`
   )
-    .bind(auth.workspaceId)
+    .bind(...managementScope(auth))
     .all();
 
   return c.json({ sandbox_tokens: rows.results });
@@ -321,7 +332,13 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
     no_expiry?: boolean;
   }>();
 
-  const access: SandboxAccess = body.access || "read";
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      (body.drive_id !== undefined && (typeof body.drive_id !== "string" || !body.drive_id.trim())) ||
+      (body.name !== undefined && (typeof body.name !== "string" || body.name.length > 256)) ||
+      (body.folder_prefix !== undefined && typeof body.folder_prefix !== "string")) {
+    return c.json({ error: "bad_request", message: "Check the drive, name and folder for this pass." }, 400);
+  }
+  const access: SandboxAccess = body.access ?? "read";
   if (!["read", "read_write"].includes(access)) {
     return c.json({ error: "bad_request", message: "access must be 'read' or 'read_write'." }, 400);
   }
@@ -375,7 +392,8 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
   const insert = c.env.DB.prepare(
     `INSERT INTO sandbox_tokens
      (id, workspace_id, drive_id, folder_prefix, name, prefix, token_hash, access, ttl_seconds, expires_at, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE ? OR EXISTS (SELECT 1 FROM api_keys WHERE id=? AND workspace_id=? AND revoked_at IS NULL AND role=?)`
   )
     .bind(
       id,
@@ -389,15 +407,19 @@ tokenRoutes.post("/sandbox-tokens", async (c) => {
       ttl,
       expiresIso,
       auth.actor,
-      nowIso
+      nowIso,
+      Number(sso), auth.tokenId, auth.workspaceId, auth.role
     );
   if (sso) {
     await insert.run();
   } else {
-    await c.env.DB.batch([
+    const [saved] = await c.env.DB.batch([
       insert,
-      c.env.DB.prepare("INSERT INTO sandbox_issuers (token_id,key_id) VALUES (?,?)").bind(id, auth.tokenId),
+      c.env.DB.prepare("INSERT INTO sandbox_issuers (token_id,key_id) SELECT id, ? FROM sandbox_tokens WHERE id=?").bind(auth.tokenId, id),
     ]);
+    if (saved.meta.changes !== 1) {
+      return c.json({ error: "forbidden", message: "Your access changed. Sign in again." }, 403);
+    }
   }
 
   await recordAudit(c.env.DB, auth, "sandbox_token.create", drive.id, id, {
@@ -438,9 +460,9 @@ tokenRoutes.delete("/sandbox-tokens/:tokenId", async (c) => {
   const tokenId = c.req.param("tokenId");
   const now = new Date().toISOString();
   const res = await c.env.DB.prepare(
-    "UPDATE sandbox_tokens SET revoked_at = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL"
+    `UPDATE sandbox_tokens SET revoked_at = ? WHERE id = ? AND ${managedPass} AND revoked_at IS NULL`
   )
-    .bind(now, tokenId, auth.workspaceId)
+    .bind(now, tokenId, ...managementScope(auth))
     .run();
 
   if (res.meta.changes === 0) {

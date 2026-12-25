@@ -1,10 +1,10 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import {
   canAdmin,
   checkDriveScope,
   checkPathScope,
   checkSandboxWriteAllowed,
-  sha256Hex,
 } from "../auth";
 import {
   compileGlob,
@@ -33,7 +33,6 @@ import {
   inferMimeAndBinary,
   normalizeFolderPrefix,
   normalizePath,
-  splitPath,
   toFileEntryDTO,
   type AuthContext,
   type FileRecord,
@@ -75,10 +74,6 @@ function decodeBase64Bytes(b64: string): Uint8Array | null {
   } catch {
     return null;
   }
-}
-
-function makeR2Key(driveId: string, docId: string, revision: number): string {
-  return `drives/${driveId}/docs/${docId}/r${revision}`;
 }
 
 function parseHttpRange(header: string, totalSize: number): { offset: number; length: number } | null {
@@ -822,6 +817,11 @@ fileRoutes.post("/", async (c) => {
       merge?: boolean;
       create_only?: boolean;
     }>();
+    if (!body || typeof body.path !== "string" ||
+        (body.create_only !== undefined && typeof body.create_only !== "boolean") ||
+        (body.expected_revision !== undefined && (!Number.isSafeInteger(body.expected_revision) || body.expected_revision < 1))) {
+      return c.json({error:"bad_request", message:"Check the path, create_only flag and expected revision."},400);
+    }
     createOnly = body.create_only === true;
     rawPath = body.path || "";
     declaredFormat = body.format;
@@ -891,7 +891,9 @@ fileRoutes.post("/", async (c) => {
     });
   }
 
-  const { folderId, filename } = splitPath(path);
+  if (expectedRevision !== undefined) {
+    return c.json({ error: "stale_version", message: "The file no longer exists at this path. Refresh before saving." }, 409);
+  }
   const { format, isBinary } = inferMimeAndBinary(path, declaredFormat);
   const policy = await getDrivePolicy(c.env.DB, auth.workspaceId, drive.id);
 
@@ -929,58 +931,12 @@ fileRoutes.post("/", async (c) => {
     });
   }
 
-  const docId = `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const created = await saveRevision(c.env, {
+    driveId: drive.id, path, format, isBinary, externalId, actor: auth.actor, summary,
+  }, bytes);
+  if (!created) return c.json({ error: "already_exists", message: "That file already exists. Choose a new name or open the existing file." }, 409);
+  const { document_id: docId, revision: rev } = created;
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
-  const claim = await stub.claimRevision({ documentId: docId });
-  const rev = claim.nextRevision;
-  const r2Key = makeR2Key(drive.id, docId, rev);
-  const hash = await sha256Hex(bytes);
-  const now = new Date().toISOString();
-
-  await c.env.BLOBS.put(r2Key, bytes, {
-    httpMetadata: { contentType: format },
-    customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
-  });
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO files
-       (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      docId,
-      drive.id,
-      path,
-      filename,
-      folderId,
-      format,
-      isBinary ? 1 : 0,
-      bytes.byteLength,
-      rev,
-      hash,
-      r2Key,
-      externalId,
-      now,
-      now
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO file_revisions
-       (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      docId,
-      drive.id,
-      rev,
-      bytes.byteLength,
-      hash,
-      r2Key,
-      auth.actor,
-      summary,
-      now
-    ),
-  ]);
-
   await stub.publishEvent({
     type: "file.created",
     drive_id: drive.id,
@@ -990,42 +946,36 @@ fileRoutes.post("/", async (c) => {
     actor: auth.actor,
   });
 
-  const created = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-    .bind(docId)
-    .first<FileRecord>();
+  const hotText = !isBinary ? new TextDecoder().decode(bytes) : undefined;
+  const outlineJson =
+    hotText !== undefined ? JSON.stringify(extractOutline(path, hotText).symbols) : "[]";
 
-  if (created) {
-    const hotText = !isBinary ? new TextDecoder().decode(bytes) : undefined;
-    const outlineJson =
-      hotText !== undefined ? JSON.stringify(extractOutline(path, hotText).symbols) : "[]";
-
-    runInBackground(
-      c,
-      Promise.all([
-        stub.indexHotFile({
-          documentId: docId,
-          path,
-          revision: rev,
-          sizeBytes: bytes.byteLength,
-          content: hotText,
-          isDirty: true,
-          outlineJson,
-        }),
-        postWriteIndexing(c.env, drive.id, created, bytes),
-        pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
-        dispatchMatchingWebhooks(c.env.DB, drive.id, "file.created", path, {
-          document_id: docId,
-          revision: rev,
-          actor: auth.actor,
-          size_bytes: bytes.byteLength,
-        }),
-      ])
-    );
-  }
+  runInBackground(
+    c,
+    Promise.all([
+      stub.indexHotFile({
+        documentId: docId,
+        path,
+        revision: rev,
+        sizeBytes: bytes.byteLength,
+        content: hotText,
+        isDirty: true,
+        outlineJson,
+      }),
+      postWriteIndexing(c.env, drive.id, created, bytes),
+      pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
+      dispatchMatchingWebhooks(c.env.DB, drive.id, "file.created", path, {
+        document_id: docId,
+        revision: rev,
+        actor: auth.actor,
+        size_bytes: bytes.byteLength,
+      }),
+    ])
+  );
 
   return c.json(
     {
-      file: toFileEntryDTO(created!),
+      file: toFileEntryDTO(created),
       merged: false,
       ...(secretsCheck.warnings.length > 0 ? { secret_warnings: secretsCheck.warnings } : {}),
     },
@@ -1107,16 +1057,22 @@ async function performVersionedWrite(params: {
   let merged = false;
   let mergedFromRevision: number | null = null;
 
-  // Attempt atomic revision claim (seeded with D1's known revision if DO state was cold)
-  const claim = await stub.claimRevision({
-    documentId: file.document_id,
-    expectedRevision,
-    knownRevision: file.revision,
-  });
+  // Compare with the committed file. A coordinator reservation can still be
+  // uploading, or it might never have committed.
+  async function conflict(current: number) {
+    const expected = expectedRevision ?? file.revision;
+    const copy = await saveConflictCopy(c, driveId, file, incomingBytes, expected, current);
+    return c.json({
+      error: "stale_version",
+      message: copy
+        ? `The file changed. Your edit was saved in '${copy.path}'.`
+        : "The file changed. Keep your draft and reload before retrying. No copy was saved.",
+      document_id: file.document_id, current_revision: current, expected_revision: expected,
+      conflict_document_id: copy?.document_id, conflict_path: copy?.path,
+    }, 409);
+  }
 
-  let nextRevision: number;
-
-  if (!claim.ok) {
+  if (expectedRevision !== undefined && expectedRevision !== file.revision) {
     // Concurrent edit detected: expectedRevision != currentRevision
     const isText = file.is_binary === 0;
     if (mergeEnabled && isText && expectedRevision !== undefined && expectedRevision > 0) {
@@ -1141,7 +1097,7 @@ async function performVersionedWrite(params: {
           baseText,
           currentText,
           incomingText,
-          `rev-${claim.currentRevision}`,
+          `rev-${file.revision}`,
           auth.actor
         );
 
@@ -1149,122 +1105,26 @@ async function performVersionedWrite(params: {
           finalBytes = new TextEncoder().encode(mergeRes.content);
           merged = true;
           mergedFromRevision = expectedRevision;
-          const forcedClaim = await stub.claimRevision({
-            documentId: file.document_id,
-            allowStale: true,
-            knownRevision: file.revision,
-          });
-          nextRevision = forcedClaim.nextRevision;
-        } else {
-          // Overlapping conflict — preserve incoming edit as a conflict recovery copy so nothing is lost
-          const conflictInfo = await saveConflictCopy(
-            c,
-            driveId,
-            file,
-            incomingBytes,
-            expectedRevision,
-            claim.currentRevision
-          );
-          return c.json(
-            {
-              error: "stale_version",
-              message: `Concurrent edit conflict on '${file.path}' (expected rev ${expectedRevision}, current rev ${claim.currentRevision}). Your edit was preserved in conflict copy '${conflictInfo.path}'.`,
-              document_id: file.document_id,
-              current_revision: claim.currentRevision,
-              expected_revision: expectedRevision,
-              conflict_document_id: conflictInfo.document_id,
-              conflict_path: conflictInfo.path,
-            },
-            409
-          );
         }
-      } else {
-        const conflictInfo = await saveConflictCopy(
-          c,
-          driveId,
-          file,
-          incomingBytes,
-          expectedRevision,
-          claim.currentRevision
-        );
-        return c.json(
-          {
-            error: "stale_version",
-            message: `Stale version on '${file.path}' (expected rev ${expectedRevision}, current rev ${claim.currentRevision}).`,
-            document_id: file.document_id,
-            current_revision: claim.currentRevision,
-            expected_revision: expectedRevision,
-            conflict_document_id: conflictInfo.document_id,
-            conflict_path: conflictInfo.path,
-          },
-          409
-        );
       }
-    } else {
-      // Binary file or merge=false: save conflict copy and return 409 stale_version
-      const conflictInfo = await saveConflictCopy(
-        c,
-        driveId,
-        file,
-        incomingBytes,
-        expectedRevision ?? 0,
-        claim.currentRevision
-      );
-      return c.json(
-        {
-          error: "stale_version",
-          message: `Stale version on '${file.path}' (expected rev ${expectedRevision}, current rev ${claim.currentRevision}). Conflict copy saved at '${conflictInfo.path}'.`,
-          document_id: file.document_id,
-          current_revision: claim.currentRevision,
-          expected_revision: expectedRevision,
-          conflict_document_id: conflictInfo.document_id,
-          conflict_path: conflictInfo.path,
-        },
-        409
-      );
     }
-  } else {
-    nextRevision = claim.nextRevision;
+    if (!merged) return conflict(file.revision);
   }
 
   const format = declaredFormat && declaredFormat !== "application/octet-stream" ? declaredFormat : file.format;
-  const r2Key = makeR2Key(driveId, file.document_id, nextRevision);
-  const hash = await sha256Hex(finalBytes);
-  const now = new Date().toISOString();
-
-  await c.env.BLOBS.put(r2Key, finalBytes, {
-    httpMetadata: { contentType: format },
-    customMetadata: {
-      document_id: file.document_id,
-      revision: String(nextRevision),
-      sha256: hash,
-    },
-  });
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE files
-       SET format = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-       WHERE document_id = ?`
-    ).bind(format, finalBytes.byteLength, nextRevision, hash, r2Key, now, file.document_id),
-    c.env.DB.prepare(
-      `INSERT INTO file_revisions
-       (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      file.document_id,
-      driveId,
-      nextRevision,
-      finalBytes.byteLength,
-      hash,
-      r2Key,
-      auth.actor,
-      merged ? `auto-merged from r${mergedFromRevision}: ${summary}` : summary,
-      mergedFromRevision,
-      now
-    ),
-  ]);
+  const updated = await saveRevision(c.env, {
+    driveId, path: file.path, existing: file, format, isBinary: file.is_binary === 1,
+    actor: auth.actor, summary: merged ? `auto-merged from r${mergedFromRevision}: ${summary}` : summary,
+    mergedFrom: mergedFromRevision,
+  }, finalBytes);
+  if (!updated) {
+    const current = await c.env.DB.prepare(
+      "SELECT revision FROM files WHERE document_id=? AND drive_id=? AND path=? AND deleted_at IS NULL"
+    ).bind(file.document_id, driveId, file.path).first<{revision:number}>();
+    if (!current) return c.json({error:"stale_version", message:"File moved or deleted. Keep your draft and reload."},409);
+    return conflict(current.revision);
+  }
+  const nextRevision = updated.revision;
 
   await stub.publishEvent({
     type: merged ? "file.merged" : "file.updated",
@@ -1276,42 +1136,36 @@ async function performVersionedWrite(params: {
     meta: merged ? { merged_from_revision: mergedFromRevision } : undefined,
   });
 
-  const updated = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-    .bind(file.document_id)
-    .first<FileRecord>();
+  const hotText = updated.is_binary === 0 ? new TextDecoder().decode(finalBytes) : undefined;
+  const outlineJson =
+    hotText !== undefined ? JSON.stringify(extractOutline(file.path, hotText).symbols) : "[]";
 
-  if (updated) {
-    const hotText = updated.is_binary === 0 ? new TextDecoder().decode(finalBytes) : undefined;
-    const outlineJson =
-      hotText !== undefined ? JSON.stringify(extractOutline(file.path, hotText).symbols) : "[]";
-
-    runInBackground(
-      c,
-      Promise.all([
-        stub.indexHotFile({
-          documentId: file.document_id,
-          path: file.path,
-          revision: nextRevision,
-          sizeBytes: finalBytes.byteLength,
-          content: hotText,
-          isDirty: true,
-          outlineJson,
-        }),
-        postWriteIndexing(c.env, driveId, updated, finalBytes),
-        pruneRevisions(c.env.DB, c.env.BLOBS, driveId, file.document_id, policy),
-        dispatchMatchingWebhooks(c.env.DB, driveId, "file.updated", file.path, {
-          document_id: file.document_id,
-          revision: nextRevision,
-          actor: auth.actor,
-          size_bytes: finalBytes.byteLength,
-          merged,
-        }),
-      ])
-    );
-  }
+  runInBackground(
+    c,
+    Promise.all([
+      stub.indexHotFile({
+        documentId: file.document_id,
+        path: file.path,
+        revision: nextRevision,
+        sizeBytes: finalBytes.byteLength,
+        content: hotText,
+        isDirty: true,
+        outlineJson,
+      }),
+      postWriteIndexing(c.env, driveId, updated, finalBytes),
+      pruneRevisions(c.env.DB, c.env.BLOBS, driveId, file.document_id, policy),
+      dispatchMatchingWebhooks(c.env.DB, driveId, "file.updated", file.path, {
+        document_id: file.document_id,
+        revision: nextRevision,
+        actor: auth.actor,
+        size_bytes: finalBytes.byteLength,
+        merged,
+      }),
+    ])
+  );
 
   return c.json({
-    file: toFileEntryDTO(updated!),
+    file: toFileEntryDTO(updated),
     merged,
     merged_from_revision: mergedFromRevision,
     ...(secretsCheck.warnings.length > 0 ? { secret_warnings: secretsCheck.warnings } : {}),
@@ -1325,67 +1179,30 @@ async function saveConflictCopy(
   bytes: Uint8Array,
   expectedRevision: number,
   currentRevision: number
-): Promise<{ document_id: string; path: string }> {
+): Promise<{ document_id: string; path: string } | null> {
   const auth = c.get("auth");
   const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 6);
   const conflictPath = makeConflictCopyPath(original.path, currentRevision, suffix);
-  const { folderId, filename } = splitPath(conflictPath);
-  const docId = `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  // An exact-path grant might allow editing the file but not creating a sibling.
+  if (!checkSandboxWriteAllowed(auth, driveId, conflictPath).allowed ||
+      !(await checkFolderAcl(c.env.DB, auth, driveId, conflictPath, "write")).allowed ||
+      (await checkApprovalGate(c.env.DB, auth, driveId, conflictPath, "write")).required) return null;
+  const policy = await getDrivePolicy(c.env.DB, auth.workspaceId, driveId);
+  if (!(await enforceDriveQuota(c.env.DB, driveId, bytes.byteLength, policy)).ok) return null;
+  const copy = await saveRevision(c.env, {
+    driveId, path: conflictPath, format: original.format, isBinary: original.is_binary === 1,
+    actor: auth.actor, mergedFrom: expectedRevision,
+    summary: `conflict copy of ${original.path} (expected r${expectedRevision}, current r${currentRevision})`,
+  }, bytes);
+  if (!copy) return null;
+  const docId = copy.document_id;
   const stub = c.env.DRIVE_COORDINATOR.getByName(driveId);
-  const claim = await stub.claimRevision({ documentId: docId });
-  const r2Key = makeR2Key(driveId, docId, claim.nextRevision);
-  const hash = await sha256Hex(bytes);
-  const now = new Date().toISOString();
-
-  await c.env.BLOBS.put(r2Key, bytes, {
-    httpMetadata: { contentType: original.format },
-  });
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO files
-       (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-    ).bind(
-      docId,
-      driveId,
-      conflictPath,
-      filename,
-      folderId,
-      original.format,
-      original.is_binary,
-      bytes.byteLength,
-      claim.nextRevision,
-      hash,
-      r2Key,
-      now,
-      now
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO file_revisions
-       (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      docId,
-      driveId,
-      claim.nextRevision,
-      bytes.byteLength,
-      hash,
-      r2Key,
-      auth.actor,
-      `conflict copy of ${original.path} (expected r${expectedRevision}, current r${currentRevision})`,
-      expectedRevision,
-      now
-    ),
-  ]);
-
   await stub.publishEvent({
     type: "file.conflict",
     drive_id: driveId,
     document_id: docId,
     path: conflictPath,
-    revision: claim.nextRevision,
+    revision: copy.revision,
     actor: auth.actor,
     meta: {
       source_document_id: original.document_id,

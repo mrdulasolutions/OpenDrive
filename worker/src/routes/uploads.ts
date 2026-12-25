@@ -1,6 +1,8 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import { canWrite, checkDriveScope, checkSandboxWriteAllowed } from "../auth";
 import {
+  checkApprovalGate,
   checkFolderAcl,
   enforceDriveQuota,
   getDrivePolicy,
@@ -10,7 +12,6 @@ import {
 import {
   inferMimeAndBinary,
   normalizePath,
-  splitPath,
   toFileEntryDTO,
   type FileRecord,
 } from "../types";
@@ -72,6 +73,10 @@ uploadRoutes.post("/init", async (c) => {
     return c.json({ error: "acl_denied", message: acl.message }, 403);
   }
 
+  if ((await checkApprovalGate(c.env.DB, auth, drive.id, path, "write")).required) {
+    return c.json({error:"approval_required", message:"This folder requires review. Submit the file through the standard file editor."},403);
+  }
+
   const existing = await c.env.DB.prepare(
     "SELECT document_id, revision FROM files WHERE drive_id = ? AND path = ? AND deleted_at IS NULL"
   )
@@ -79,15 +84,14 @@ uploadRoutes.post("/init", async (c) => {
     .first<{ document_id: string; revision: number }>();
 
   if (
-    existing &&
     body.expected_revision !== undefined &&
-    body.expected_revision !== existing.revision
+    body.expected_revision !== existing?.revision
   ) {
     return c.json(
       {
         error: "stale_version",
-        message: `Expected revision ${body.expected_revision}, but current revision is ${existing.revision}.`,
-        current_revision: existing.revision,
+        message: "File changed or moved. Refresh the drive before uploading.",
+        current_revision: existing?.revision,
       },
       409
     );
@@ -100,7 +104,7 @@ uploadRoutes.post("/init", async (c) => {
 
   const mpu = await c.env.BLOBS.createMultipartUpload(r2Key, {
     httpMetadata: { contentType: format },
-    customMetadata: { document_id: docId, path },
+    customMetadata: { document_id: docId, path, base_revision: String(existing?.revision ?? 0) },
   });
 
   return c.json(
@@ -198,6 +202,10 @@ uploadRoutes.post("/:uploadId/complete", async (c) => {
     return c.json({ error: "acl_denied", message: acl.message }, 403);
   }
 
+  if ((await checkApprovalGate(c.env.DB, auth, drive.id, path, "write")).required) {
+    return c.json({error:"approval_required", message:"This folder requires review. Submit the file through the standard file editor."},403);
+  }
+
   const parts = (body.parts || [])
     .slice()
     .sort((a, b) => a.partNumber - b.partNumber)
@@ -236,141 +244,61 @@ uploadRoutes.post("/:uploadId/complete", async (c) => {
     );
   }
 
-  const docId =
-    existing?.document_id ||
-    body.document_id ||
-    `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-
-  const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
-  const claim = await stub.claimRevision({
-    documentId: docId,
-    expectedRevision: existing ? body.expected_revision : undefined,
-    knownRevision: existing?.revision,
-  });
-
-  if (!claim.ok) {
-    // Clean up aborted object if optimistic lock failed
+  // Only the server-issued upload path supplies the new document ID.
+  const uploadDocId = r2Key.split("/")[3];
+  const base = completedObj.customMetadata?.base_revision;
+  if ((existing && existing.document_id !== uploadDocId) ||
+      (base !== undefined && base !== String(existing?.revision ?? 0)) ||
+      (body.expected_revision !== undefined && existing?.revision !== body.expected_revision) ||
+      completedObj.customMetadata?.path !== path) {
     await c.env.BLOBS.delete(r2Key);
-    return c.json(
-      {
-        error: "stale_version",
-        message: `File '${path}' was modified concurrently (expected r${body.expected_revision}, current r${claim.currentRevision}).`,
-        current_revision: claim.currentRevision,
-      },
-      409
-    );
+    return c.json({error:"stale_version", message:"Upload target changed. Start the upload again."},409);
   }
-
-  const { folderId, filename } = splitPath(path);
   const { format, isBinary } = inferMimeAndBinary(path, body.format);
-  const now = new Date().toISOString();
-  const sha = body.sha256 || completedObj.etag.replace(/"/g, "");
-  const summary = body.summary || "multipart upload";
-
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `UPDATE files
-         SET format = ?, is_binary = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-         WHERE document_id = ?`
-      ).bind(format, isBinary ? 1 : 0, completedObj.size, claim.nextRevision, sha, r2Key, now, docId),
-      c.env.DB.prepare(
-        `INSERT INTO file_revisions
-         (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        docId,
-        drive.id,
-        claim.nextRevision,
-        completedObj.size,
-        sha,
-        r2Key,
-        auth.actor,
-        summary,
-        now
-      ),
-    ]);
-  } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO files
-         (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-      ).bind(
-        docId,
-        drive.id,
-        path,
-        filename,
-        folderId,
-        format,
-        isBinary ? 1 : 0,
-        completedObj.size,
-        claim.nextRevision,
-        sha,
-        r2Key,
-        now,
-        now
-      ),
-      c.env.DB.prepare(
-        `INSERT INTO file_revisions
-         (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        docId,
-        drive.id,
-        claim.nextRevision,
-        completedObj.size,
-        sha,
-        r2Key,
-        auth.actor,
-        summary,
-        now
-      ),
-    ]);
-  }
-
+  const saved = await saveRevision(c.env, {
+    driveId: drive.id, path, existing, format, isBinary, actor: auth.actor,
+    summary: body.summary || "multipart upload",
+  }, {
+    documentId: uploadDocId, r2Key, size: completedObj.size,
+    hash: body.sha256 || completedObj.etag.replace(/"/g, ""),
+  });
+  if (!saved) return c.json({error:"stale_version", message:"Upload target changed. Start the upload again."},409);
+  const docId = saved.document_id;
+  const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
   await stub.publishEvent({
     type: existing ? "file.updated" : "file.created",
     drive_id: drive.id,
     document_id: docId,
     path,
-    revision: claim.nextRevision,
+    revision: saved.revision,
     actor: auth.actor,
     meta: { multipart_parts: parts.length },
   });
 
-  const saved = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-    .bind(docId)
-    .first<FileRecord>();
-
-  if (saved) {
-    const eventType = existing ? "file.updated" : "file.created";
-    runInBackground(
-      c,
-      Promise.all([
-        (async () => {
-          if (completedObj.size <= MAX_MULTIPART_INDEX_BYTES) {
-            const blobObj = await c.env.BLOBS.get(r2Key);
-            if (blobObj) {
-              const bytes = new Uint8Array(await blobObj.arrayBuffer());
-              await postWriteIndexing(c.env, drive.id, saved, bytes);
-            }
+  const eventType = existing ? "file.updated" : "file.created";
+  runInBackground(
+    c,
+    Promise.all([
+      (async () => {
+        if (completedObj.size <= MAX_MULTIPART_INDEX_BYTES) {
+          const blobObj = await c.env.BLOBS.get(r2Key);
+          if (blobObj) {
+            const bytes = new Uint8Array(await blobObj.arrayBuffer());
+            await postWriteIndexing(c.env, drive.id, saved, bytes);
           }
-        })(),
-        pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
-        dispatchMatchingWebhooks(c.env.DB, drive.id, eventType, path, {
-          document_id: docId,
-          revision: claim.nextRevision,
-          actor: auth.actor,
-          size_bytes: completedObj.size,
-        }),
-      ])
-    );
-  }
+        }
+      })(),
+      pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
+      dispatchMatchingWebhooks(c.env.DB, drive.id, eventType, path, {
+        document_id: docId,
+        revision: saved.revision,
+        actor: auth.actor,
+        size_bytes: completedObj.size,
+      }),
+    ])
+  );
 
-  return c.json({ file: toFileEntryDTO(saved!), merged: false }, existing ? 200 : 201);
+  return c.json({ file: toFileEntryDTO(saved), merged: false }, existing ? 200 : 201);
 });
 
 /**

@@ -1,3 +1,4 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import type { BlackboardValue } from "../drive-do";
 import {
@@ -6,7 +7,6 @@ import {
   checkDriveScope,
   checkPathScope,
   checkSandboxWriteAllowed,
-  sha256Hex,
 } from "../auth";
 import { InvalidPatternError, readLineRange } from "../glob";
 import {
@@ -24,7 +24,6 @@ import { removeDocumentFromSearch } from "../semantic-search";
 import {
   inferMimeAndBinary,
   normalizePath,
-  splitPath,
   toFileEntryDTO,
   type AuthContext,
   type FileRecord,
@@ -494,6 +493,7 @@ speedRoutes.post("/files/changeset", async (c) => {
       };
 
   const prepared: PreparedOp[] = [];
+  const seenPaths = new Set<string>();
   let netByteDelta = 0;
 
   // Phase 1: Atomic Pre-flight Validation (NO mutations performed if any op fails)
@@ -513,6 +513,10 @@ speedRoutes.post("/files/changeset", async (c) => {
       return c.json({ error: "bad_request", operation_index: i, message: String(err) }, 400);
     }
 
+    if (seenPaths.has(path)) {
+      return c.json({error:"bad_request", operation_index:i, path, message:"Combine changes to the same file into one operation."},400);
+    }
+    seenPaths.add(path);
     const perm = checkSandboxWriteAllowed(auth, drive.id, path);
     if (!perm.allowed) {
       return c.json({ error: perm.code, operation_index: i, path, message: perm.message }, 403);
@@ -542,15 +546,15 @@ speedRoutes.post("/files/changeset", async (c) => {
       .bind(drive.id, path)
       .first<FileRecord>();
 
-    if (op.expected_revision !== undefined && existing && existing.revision !== op.expected_revision) {
+    if (op.expected_revision !== undefined && existing?.revision !== op.expected_revision) {
       return c.json(
         {
           error: "stale_version",
           operation_index: i,
           path,
           expected_revision: op.expected_revision,
-          current_revision: existing.revision,
-          message: `Stale version on '${path}' (expected rev ${op.expected_revision}, current rev ${existing.revision}).`,
+          current_revision: existing?.revision,
+          message: `File '${path}' changed or moved. Refresh before retrying.`,
         },
         409
       );
@@ -677,11 +681,14 @@ speedRoutes.post("/files/changeset", async (c) => {
       const purgeAtMs = nowMs + restoreSec * 1000;
       const purgeIso = new Date(purgeAtMs).toISOString();
 
-      await c.env.DB.prepare(
-        "UPDATE files SET deleted_at = ?, purge_after = ?, updated_at = ? WHERE document_id = ?"
-      )
-        .bind(nowIso, purgeIso, nowIso, op.existing.document_id)
-        .run();
+      const removed = await c.env.DB.prepare(
+        `UPDATE files SET deleted_at=?, purge_after=?, updated_at=?
+         WHERE document_id=? AND drive_id=? AND path=? AND revision=? AND deleted_at IS NULL`
+      ).bind(nowIso, purgeIso, nowIso, op.existing.document_id, drive.id, op.path, op.existing.revision).run();
+      if (!removed.meta.changes) {
+        return c.json({error:"stale_version", path:op.path, applied:results.length, results,
+          message:"File changed during delete. Check the applied changes before retrying."},409);
+      }
 
       await stub.schedulePurge({
         documentId: op.existing.document_id,
@@ -721,91 +728,16 @@ speedRoutes.post("/files/changeset", async (c) => {
       continue;
     }
 
-    const now = new Date().toISOString();
-    const { folderId, filename } = splitPath(op.path);
     const { format, isBinary } = inferMimeAndBinary(op.path);
-    const hash = await sha256Hex(op.bytes);
-
-    const docId = op.existing
-      ? op.existing.document_id
-      : `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-
-    const claim = await stub.claimRevision({
-      documentId: docId,
-      allowStale: true,
-      knownRevision: op.existing?.revision ?? 0,
-    });
-    const rev = claim.nextRevision;
-    const r2Key = `drives/${drive.id}/docs/${docId}/r${rev}`;
-
-    await c.env.BLOBS.put(r2Key, op.bytes, {
-      httpMetadata: { contentType: format },
-      customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
-    });
-
-    if (op.existing) {
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `UPDATE files
-           SET format = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-           WHERE document_id = ?`
-        ).bind(format, op.bytes.byteLength, rev, hash, r2Key, now, docId),
-        c.env.DB.prepare(
-          `INSERT INTO file_revisions
-           (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          docId,
-          drive.id,
-          rev,
-          op.bytes.byteLength,
-          hash,
-          r2Key,
-          auth.actor,
-          summary,
-          now
-        ),
-      ]);
-    } else {
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `INSERT INTO files
-           (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-        ).bind(
-          docId,
-          drive.id,
-          op.path,
-          filename,
-          folderId,
-          format,
-          isBinary ? 1 : 0,
-          op.bytes.byteLength,
-          rev,
-          hash,
-          r2Key,
-          now,
-          now
-        ),
-        c.env.DB.prepare(
-          `INSERT INTO file_revisions
-           (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          docId,
-          drive.id,
-          rev,
-          op.bytes.byteLength,
-          hash,
-          r2Key,
-          auth.actor,
-          summary,
-          now
-        ),
-      ]);
+    const fileRow = await saveRevision(c.env, {
+      driveId: drive.id, path: op.path, existing: op.existing, format, isBinary,
+      actor: auth.actor, summary,
+    }, op.bytes);
+    if (!fileRow) {
+      return c.json({error:"stale_version", path:op.path, applied:results.length, results,
+        message:"File changed during save. Check the applied changes before retrying."},409);
     }
+    const { document_id: docId, revision: rev } = fileRow;
 
     const eventType = op.existing ? "file.updated" : "file.created";
     await stub.publishEvent({
@@ -828,25 +760,19 @@ speedRoutes.post("/files/changeset", async (c) => {
       outlineJson,
     });
 
-    const fileRow = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-      .bind(docId)
-      .first<FileRecord>();
-
-    if (fileRow) {
-      runInBackground(
-        c,
-        Promise.all([
-          postWriteIndexing(c.env, drive.id, fileRow, op.bytes),
-          pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
-          dispatchMatchingWebhooks(c.env.DB, drive.id, eventType, op.path, {
-            document_id: docId,
-            revision: rev,
-            actor: auth.actor,
-            size_bytes: op.bytes.byteLength,
-          }),
-        ])
-      );
-    }
+    runInBackground(
+      c,
+      Promise.all([
+        postWriteIndexing(c.env, drive.id, fileRow, op.bytes),
+        pruneRevisions(c.env.DB, c.env.BLOBS, drive.id, docId, policy),
+        dispatchMatchingWebhooks(c.env.DB, drive.id, eventType, op.path, {
+          document_id: docId,
+          revision: rev,
+          actor: auth.actor,
+          size_bytes: op.bytes.byteLength,
+        }),
+      ])
+    );
 
     results.push({
       action: op.action,
@@ -854,7 +780,7 @@ speedRoutes.post("/files/changeset", async (c) => {
       document_id: docId,
       revision: rev,
       fuzzy_matched: op.fuzzyMatched,
-      file: fileRow ? toFileEntryDTO(fileRow) : null,
+      file: toFileEntryDTO(fileRow),
     });
   }
 

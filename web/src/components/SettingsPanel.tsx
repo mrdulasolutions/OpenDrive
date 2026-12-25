@@ -112,7 +112,7 @@ interface SettingsPanelProps {
     name: string;
     access: "read" | "read_write";
     ttl_seconds: number;
-  }) => Promise<string | null>;
+  }) => Promise<{id: string; token: string} | null>;
   onRevokeSandboxToken: (id: string) => Promise<void>;
   onCreateKey: (name: string, role: "read" | "read_write" | "admin") => Promise<string | null>;
   onRevokeKey: (id: string) => Promise<void>;
@@ -933,6 +933,7 @@ tailscale serve --bg https+insecure://127.0.0.1:8787`;
             activeDriveId={activeDriveId}
             apiKeys={apiKeys}
             sandboxTokens={sandboxTokens}
+            canEdit={role !== "read"}
             isApiKeyUser={isApiKeyUser}
             isAdmin={isAdmin}
             currentTokenId={props.currentTokenId}

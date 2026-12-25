@@ -1,10 +1,10 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import {
   canAdmin,
   canWrite,
   checkDriveScope,
   checkSandboxWriteAllowed,
-  sha256Hex,
 } from "../auth";
 import { compileGlob, InvalidPatternError } from "../glob";
 import {
@@ -19,7 +19,6 @@ import {
   inferMimeAndBinary,
   normalizeFolderPrefix,
   normalizePath,
-  splitPath,
   toFileEntryDTO,
   type FileRecord,
 } from "../types";
@@ -1155,95 +1154,22 @@ featureRoutes.post("/approvals/:id/approve", async (c) => {
           .bind(row.drive_id, row.path)
           .first<FileRecord>();
 
-    const docId = existing?.document_id || `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-    const claim = await stub.claimRevision({
-      documentId: docId,
-      allowStale: true,
-      knownRevision: existing?.revision ?? 0,
-    });
-    const rev = claim.nextRevision;
-    const finalR2Key = `drives/${row.drive_id}/docs/${docId}/r${rev}`;
-    const hash = await sha256Hex(bytes);
-    const { folderId, filename } = splitPath(row.path);
-    const inferred = inferMimeAndBinary(row.path, declaredFormat);
-    const format = existing && !declaredFormat ? existing.format : inferred.format;
-    const isBinary = existing && !declaredFormat ? existing.is_binary === 1 : inferred.isBinary;
-
-    await c.env.BLOBS.put(finalR2Key, bytes, {
-      httpMetadata: { contentType: format },
-      customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
-    });
-
-    if (existing) {
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `UPDATE files
-           SET format = ?, size_bytes = ?, revision = ?, sha256 = ?, r2_key = ?, updated_at = ?
-           WHERE document_id = ?`
-        ).bind(format, bytes.byteLength, rev, hash, finalR2Key, nowIso, docId),
-        c.env.DB.prepare(
-          `INSERT INTO file_revisions
-           (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          docId,
-          row.drive_id,
-          rev,
-          bytes.byteLength,
-          hash,
-          finalR2Key,
-          row.actor,
-          `approved (${auth.actor}): ${row.summary || row.action}`,
-          nowIso
-        ),
-      ]);
-    } else {
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          `INSERT INTO files
-           (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          docId,
-          row.drive_id,
-          row.path,
-          filename,
-          folderId,
-          format,
-          isBinary ? 1 : 0,
-          bytes.byteLength,
-          rev,
-          hash,
-          finalR2Key,
-          externalId,
-          nowIso,
-          nowIso
-        ),
-        c.env.DB.prepare(
-          `INSERT INTO file_revisions
-           (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          docId,
-          row.drive_id,
-          rev,
-          bytes.byteLength,
-          hash,
-          finalR2Key,
-          row.actor,
-          `approved (${auth.actor}): ${row.summary || row.action}`,
-          nowIso
-        ),
-      ]);
+    if ((existing?.document_id ?? null) !== row.document_id ||
+        (existing && (existing.drive_id !== row.drive_id || existing.path !== row.path ||
+          existing.revision !== row.base_revision))) {
+      return c.json({error:"stale_version", message:"The file changed after submission. Request a new proposal."},409);
     }
-
+    const inferred = inferMimeAndBinary(row.path, declaredFormat);
+    appliedFile = await saveRevision(c.env, {
+      driveId: row.drive_id, path: row.path, existing, externalId, actor: row.actor,
+      approval: {id: row.id, reviewer: auth.actor},
+      format: existing && !declaredFormat ? existing.format : inferred.format,
+      isBinary: existing && !declaredFormat ? existing.is_binary === 1 : inferred.isBinary,
+      summary: `approved (${auth.actor}): ${row.summary || row.action}`,
+    }, bytes);
+    if (!appliedFile) return c.json({error:"stale_version", message:"The file changed during approval."},409);
+    const { document_id: docId, revision: rev } = appliedFile;
     await c.env.BLOBS.delete(row.proposed_r2_key);
-
-    appliedFile = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-      .bind(docId)
-      .first<FileRecord>();
 
     const eventType = existing ? "file.updated" : "file.created";
     await stub.publishEvent({
@@ -1329,11 +1255,11 @@ featureRoutes.post("/approvals/:id/approve", async (c) => {
     }
   }
 
-  await c.env.DB.prepare(
-    "UPDATE pending_approvals SET status = 'approved', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
-  )
-    .bind(auth.actor, nowIso, row.id)
-    .run();
+  if (!appliedFile) {
+    await c.env.DB.prepare(
+      "UPDATE pending_approvals SET status='approved', reviewed_by=?, reviewed_at=? WHERE id=? AND status='pending'"
+    ).bind(auth.actor, nowIso, row.id).run();
+  }
 
   await stub.publishEvent({
     type: "approval.approved",
@@ -1376,16 +1302,11 @@ featureRoutes.post("/approvals/:id/reject", async (c) => {
     return c.json({ error: "conflict", message: `Approval is already ${row.status}.` }, 409);
   }
 
-  if (row.proposed_r2_key) {
-    await c.env.BLOBS.delete(row.proposed_r2_key);
-  }
-
-  const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    "UPDATE pending_approvals SET status = 'rejected', reviewed_by = ?, reviewed_at = ? WHERE id = ?"
-  )
-    .bind(auth.actor, nowIso, row.id)
-    .run();
+  const rejected = await c.env.DB.prepare(
+    "UPDATE pending_approvals SET status='rejected', reviewed_by=?, reviewed_at=? WHERE id=? AND status='pending'"
+  ).bind(auth.actor, new Date().toISOString(), row.id).run();
+  if (!rejected.meta.changes) return c.json({error:"conflict", message:"This request was already reviewed."},409);
+  if (row.proposed_r2_key) await c.env.BLOBS.delete(row.proposed_r2_key);
 
   await recordAudit(c.env.DB, auth, "approval.reject", row.drive_id, row.id, {
     action: row.action,

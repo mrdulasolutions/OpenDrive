@@ -116,7 +116,15 @@ try {
   assert.ok(cardWidth <= 1, "Web app setup must fit a phone screen");
   await button(phone, "Manage access →").click();
   await button(phone, "No time limit").click();
-  await button(phone, "Create pass with no time limit").waitFor();
+  await phone.getByPlaceholder("e.g. research-bot").fill("Mobile review");
+  await button(phone, "Create pass with no time limit").click();
+  await button(phone, "Copy secret").waitFor();
+  const mobilePass = phone.locator(".list-row").filter({hasText:"Mobile review"});
+  await mobilePass.getByText(/No time limit/).waitFor();
+  await mobilePass.getByRole("button",{name:"Turn off"}).click();
+  await mobilePass.getByText("Turned off").waitFor();
+  assert.equal(await button(phone, "Copy secret").count(), 0);
+  await button(phone, "Create timed pass").waitFor();
   console.log("PASS mobile recovery, platform passkey, web apps and pass settings");
 
   await page.locator("input[type=file]").setInputFiles(await card.path());

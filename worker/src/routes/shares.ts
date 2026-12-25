@@ -1,3 +1,4 @@
+import { saveRevision } from "../file-revision";
 import { Hono } from "hono";
 import {
   canWrite,
@@ -17,7 +18,6 @@ import {
   inferMimeAndBinary,
   normalizeFolderPrefix,
   normalizePath,
-  splitPath,
   toFileEntryDTO,
   type FileRecord,
 } from "../types";
@@ -598,63 +598,14 @@ publicShareRoutes.post("/:token/upload", async (c) => {
   }
 
   const actor = `dropbox:${share.label || share.token_prefix}`;
-  const docId = `doc_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const stub = c.env.DRIVE_COORDINATOR.getByName(share.drive_id);
-  const claim = await stub.claimRevision({
-    documentId: docId,
-    allowStale: true,
-    knownRevision: 0,
-  });
-  const rev = claim.nextRevision;
-  const r2Key = `drives/${share.drive_id}/docs/${docId}/r${rev}`;
-  const hash = await sha256Hex(bytes);
-  const { folderId, filename } = splitPath(fullPath);
   const { format, isBinary } = inferMimeAndBinary(fullPath, declaredFormat);
-  const now = new Date().toISOString();
-
-  await c.env.BLOBS.put(r2Key, bytes, {
-    httpMetadata: { contentType: format },
-    customMetadata: { document_id: docId, revision: String(rev), sha256: hash },
-  });
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO files
-       (document_id, drive_id, path, filename, folder_id, format, is_binary, size_bytes, revision, sha256, r2_key, external_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
-    ).bind(
-      docId,
-      share.drive_id,
-      fullPath,
-      filename,
-      folderId,
-      format,
-      isBinary ? 1 : 0,
-      bytes.byteLength,
-      rev,
-      hash,
-      r2Key,
-      now,
-      now
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO file_revisions
-       (id, document_id, drive_id, revision, size_bytes, sha256, r2_key, actor, summary, merged_from_revision, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      docId,
-      share.drive_id,
-      rev,
-      bytes.byteLength,
-      hash,
-      r2Key,
-      actor,
-      email ? `dropbox upload by ${email}` : "dropbox upload",
-      now
-    ),
-    c.env.DB.prepare("UPDATE share_links SET use_count = use_count + 1 WHERE id = ?").bind(share.id),
-  ]);
+  const saved = await saveRevision(c.env, {
+    driveId: share.drive_id, path: fullPath, format, isBinary, actor, shareId: share.id,
+    summary: email ? `dropbox upload by ${email}` : "dropbox upload",
+  }, bytes);
+  if (!saved) return c.json({error:"already_exists", message:"Choose another file name."},409);
+  const { document_id: docId, revision: rev } = saved;
 
   await stub.publishEvent({
     type: "file.created",
@@ -666,25 +617,19 @@ publicShareRoutes.post("/:token/upload", async (c) => {
     meta: { share_id: share.id, uploader_email: email || null },
   });
 
-  const saved = await c.env.DB.prepare("SELECT * FROM files WHERE document_id = ?")
-    .bind(docId)
-    .first<FileRecord>();
+  runInBackground(
+    c,
+    Promise.all([
+      postWriteIndexing(c.env, share.drive_id, saved, bytes),
+      pruneRevisions(c.env.DB, c.env.BLOBS, share.drive_id, docId, policy),
+      dispatchMatchingWebhooks(c.env.DB, share.drive_id, "file.created", fullPath, {
+        document_id: docId,
+        revision: rev,
+        actor,
+        size_bytes: bytes.byteLength,
+      }),
+    ])
+  );
 
-  if (saved) {
-    runInBackground(
-      c,
-      Promise.all([
-        postWriteIndexing(c.env, share.drive_id, saved, bytes),
-        pruneRevisions(c.env.DB, c.env.BLOBS, share.drive_id, docId, policy),
-        dispatchMatchingWebhooks(c.env.DB, share.drive_id, "file.created", fullPath, {
-          document_id: docId,
-          revision: rev,
-          actor,
-          size_bytes: bytes.byteLength,
-        }),
-      ])
-    );
-  }
-
-  return c.json({ file: toFileEntryDTO(saved!) }, 201);
+  return c.json({ file: toFileEntryDTO(saved) }, 201);
 });

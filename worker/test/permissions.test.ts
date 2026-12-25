@@ -52,10 +52,50 @@ async function grant(key: string) {
 }
 
 describe("workspace policy", () => {
+  it("restricts pass management by issuing key even with identical display names", async () => {
+    const route = "/v1/sandbox-tokens";
+    const create = async (role: string) => {
+      const response = await req("/v1/keys",admin,{name:"Shared display name",role});
+      const {key} = await response.json() as {key:{id:string;secret:string}};
+      const issue = await req(route,key.secret,{no_expiry:true});
+      const {sandbox_token:pass} = await issue.json() as {sandbox_token:{id:string;token:string}};
+      return {key,pass};
+    };
+    const editor = await create("read_write");
+    const reader = await create("read");
+    for (const [self,other] of [[editor,reader],[reader,editor]]) {
+      expect(await (await req("/v1/keys",self.key.secret)).json()).toMatchObject({keys:[{id:self.key.id}]});
+      expect(await (await req(route,self.key.secret)).json()).toMatchObject({sandbox_tokens:[{id:self.pass.id}]});
+      expect((await req(route+"/"+other.pass.id,self.key.secret,undefined,"DELETE")).status).toBe(404);
+      expect((await req("/v1/workspace",other.pass.token)).status).toBe(200);
+    }
+    expect((await req(route+"/"+reader.pass.id,reader.key.secret,undefined,"DELETE")).status).toBe(200);
+    expect((await req(route+"/"+editor.pass.id,admin,undefined,"DELETE")).status).toBe(200);
+    for (const {pass} of [editor,reader]) expect((await req("/v1/workspace",pass.token)).status).toBe(401);
+  });
+
+  it("cancels pending mounts on drive lockdown and ends open mounts on key revocation", async () => {
+    const created = await req("/v1/keys",admin,{name:"Finder test",role:"read_write"});
+    const {key} = await created.json() as {key:{id:string;secret:string}};
+    const ticket = async () => {
+      const response = await req("/v1/finder",key.secret,{drive_id:"drive",read_only:false});
+      expect(response.status).toBe(201);
+      return response.json();
+    };
+    const pending = await ticket();
+    expect((await req("/v1/drives/drive/lockdown",admin,{})).status).toBe(200);
+    expect((await req("/v1/finder/claim","",pending)).status).toBe(410);
+    const open = await req("/v1/finder/claim","",await ticket());
+    const {token} = await open.json() as {token:string};
+    expect((await req("/v1/workspace",token)).status).toBe(200);
+    expect((await req("/v1/keys/"+key.id,admin,undefined,"DELETE")).status).toBe(200);
+    expect((await req("/v1/workspace",token)).status).toBe(401);
+  });
+
   it("requires explicit unlimited access and still honors expiry on timed passes", async () => {
     const route = "/v1/sandbox-tokens";
     for (const options of [{ttl_seconds:0},{ttl_seconds:-1},{ttl_seconds:43201},{no_expiry:"true"},
-        {no_expiry:true,ttl_seconds:3600},{folder_prefix:"/"}]) {
+        {no_expiry:true,ttl_seconds:3600},{folder_prefix:"/"},{name:2},{drive_id:5},{folder_prefix:3}]) {
       expect((await req(route,admin,options)).status).toBe(400);
     }
     type CreatedPass = { sandbox_token: { id: string; ttl_seconds: number; token: string } };

@@ -2736,16 +2736,21 @@ export function App() {
               try {
                 const res = await api.createSandboxToken(body);
                 loadSettingsData();
-                return res.sandbox_token.token || null;
+                const {id, token} = res.sandbox_token;
+                return token ? {id, token} : null;
               } catch (err) {
                 notify("error", err instanceof Error ? err.message : "Could not create pass.");
                 return null;
               }
             }}
             onRevokeSandboxToken={async (id) => {
-              await api.revokeSandboxToken(id);
-              loadSettingsData();
-              notify("info", "Temporary pass turned off.");
+              try {
+                await api.revokeSandboxToken(id);
+                notify("info", "Drive pass turned off.");
+              } catch (err) {
+                notify("error", err instanceof Error ? err.message : "Could not turn off the pass.");
+              }
+              await loadSettingsData();
             }}
             onCreateKey={async (name, role) => {
               try {

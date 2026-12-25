@@ -11,6 +11,7 @@ interface AccessPanelProps {
   sandboxTokens: SandboxTokenEntry[];
   isApiKeyUser: boolean;
   isAdmin: boolean;
+  canEdit: boolean;
   currentTokenId: string;
   onCreateSandboxToken: (body: {
     drive_id: string;
@@ -18,7 +19,7 @@ interface AccessPanelProps {
     name: string;
     access: "read" | "read_write";
     ttl_seconds: number;
-  }) => Promise<string | null>;
+  }) => Promise<{id: string; token: string} | null>;
   onRevokeSandboxToken: (id: string) => Promise<void>;
   onCreateKey: (name: string, role: "read" | "read_write" | "admin") => Promise<string | null>;
   onRevokeKey: (id: string) => Promise<void>;
@@ -55,6 +56,7 @@ export function AccessPanel({
   sandboxTokens,
   isApiKeyUser,
   isAdmin,
+  canEdit,
   currentTokenId,
   onCreateSandboxToken,
   onRevokeSandboxToken,
@@ -67,6 +69,7 @@ export function AccessPanel({
   const [passName, setPassName] = useState("ai-sandbox");
   const [passDrive, setPassDrive] = useState(activeDriveId);
   const [passFolder, setPassFolder] = useState("");
+  const [creating, setCreating] = useState(false);
   const [passAccess, setPassAccess] = useState<"read" | "read_write">("read");
   const [passTtl, setPassTtl] = useState(3600);
 
@@ -76,6 +79,7 @@ export function AccessPanel({
     title: string;
     note?: string;
     value: string;
+    passId?: string;
     extraLabel?: string;
     extraValue?: string;
   } | null>(null);
@@ -153,7 +157,7 @@ export function AccessPanel({
             <div className="resecure-box">
               <strong>Re-secure one drive</strong>
               <p className="muted" style={{ fontSize: "12.5px" }}>
-                Instantly turns off every active AI pass on the chosen drive.
+                Turns off AI passes and Finder mounts on this drive, including pending connections.
               </p>
               <div className="resecure-controls">
                 <select
@@ -173,7 +177,11 @@ export function AccessPanel({
                   onClick={async () => {
                     setLockingDown(true);
                     try {
-                      await onLockdownDrive(lockdownDriveId || activeDriveId);
+                      const driveId = lockdownDriveId || activeDriveId;
+                      const result = await onLockdownDrive(driveId);
+                      if (result !== null && sandboxTokens.some((p) => p.id === freshSecret?.passId && p.drive_id === driveId)) {
+                        setFreshSecret(null);
+                      }
                     } finally {
                       setLockingDown(false);
                     }
@@ -265,17 +273,21 @@ export function AccessPanel({
             className="stack-form"
             onSubmit={async (e) => {
               e.preventDefault();
-              const token = await onCreateSandboxToken({
+              if (creating) return;
+              setCreating(true);
+              const issued = await onCreateSandboxToken({
                 drive_id: passDrive || activeDriveId,
                 folder_prefix: passFolder.trim(),
                 name: passName.trim() || "ai-sandbox",
                 access: passAccess,
                 ttl_seconds: passTtl,
-              });
-              if (token) {
+              }).finally(() => setCreating(false));
+              if (issued) {
+                setPassTtl(3600);
                 setFreshSecret({
                   title: `Pass "${passName}" created`,
-                  value: `export OPENDRIVE_API_KEY="${token}"`,
+                  passId: issued.id,
+                  value: `export OPENDRIVE_API_KEY="${issued.token}"`,
                 });
               }
             }}
@@ -323,6 +335,7 @@ export function AccessPanel({
                 <button
                   type="button"
                   className={passAccess === "read_write" ? "active" : ""}
+                  disabled={!canEdit}
                   onClick={() => setPassAccess("read_write")}
                 >
                   View &amp; edit
@@ -347,7 +360,7 @@ export function AccessPanel({
               </div>
             </div>
 
-            <button type="submit" className="btn btn-primary btn-md">
+            <button type="submit" className="btn btn-primary btn-md" disabled={creating}>
               {passTtl === 0 ? "Create pass with no time limit" : "Create timed pass"}
             </button>
           </form>
@@ -366,6 +379,9 @@ export function AccessPanel({
                       {drives.find((d) => d.id === t.drive_id)?.name} · <code>{t.folder_prefix || "All folders"}</code> ·{" "}
                       {t.expires_at ? (Date.parse(t.expires_at) > Date.now() ? "Expires " : "Ended ") + new Date(t.expires_at).toLocaleString() : "No time limit"}
                     </div>
+                    <div className="row-sub">
+                      Created by {t.created_by} · {new Date(t.created_at).toLocaleString()} · <code>{t.id.slice(-8)}</code>
+                    </div>
                   </div>
                   {!active(t) ? (
                     <span className="pill-muted">{t.revoked_at ? "Turned off" : "Expired"}</span>
@@ -373,7 +389,10 @@ export function AccessPanel({
                     <button
                       type="button"
                       className="btn btn-danger-soft btn-sm"
-                      onClick={() => onRevokeSandboxToken(t.id)}
+                      onClick={() => {
+                        if (freshSecret?.passId === t.id) setFreshSecret(null);
+                        void onRevokeSandboxToken(t.id);
+                      }}
                     >
                       Turn off
                     </button>

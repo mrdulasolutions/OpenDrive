@@ -19,6 +19,8 @@ Click **Copy URL**. Add a connector named OpenDrive in your AI app. Paste the se
 
 When OpenDrive opens, sign in if needed. Review the site, drive, folder and time limit before you click **Allow access**. If the settings did not carry over from your first tab, choose them here. Ask your AI to list the files you shared. Some plans require an admin to add a connector.
 
+Each approval makes a new pass. To give the same app less access, turn off the old pass as well. Check the folder, date and name of the person who shared it. If the app asks for file access without renewal, the connection lasts 15 minutes.
+
 Web apps need a public HTTPS address. They can use the file tools their pass allows. They cannot issue passes, manage the workspace or use the whole drive as a resource. To disconnect, open **Settings → Security & keys** in OpenDrive. Find the site under **AI and sandbox passes** and click **Turn off**. The app may still have copies of files it already read.
 
 ## Developer tools
@@ -26,13 +28,15 @@ Web apps need a public HTTPS address. They can use the file tools their pass all
 Open **Connect AI → Developer tools**. Clients that accept a bearer token can connect over HTTPS to `POST <your-url>/mcp` (with discovery at `GET <your-url>/mcp`), or locally via `opendrive mcp`:
 
 - **Claude Code** (`claude mcp add --transport http opendrive ...`)
-- **Grok Build** (1-click install deeplink, `mcp.json`, or `grok mcp add`)
+- **Grok Build** (`mcp.json` or `grok mcp add`)
 - **OpenAI Codex** (`codex mcp add ... --bearer-token-env-var OPENDRIVE_API_KEY` or `~/.codex/config.toml`)
 - **Antigravity** (`mcp_config.json` with `serverUrl`)
 - **Hermes Agent** (`~/.hermes/config.yaml` + `/reload-mcp` or `hermes mcp add`)
 - **OpenClaw** (`openclaw mcp add ... --transport streamable-http` or `mcp.servers` JSON)
 - **OpenCode & OpenWork** (`opencode mcp add` or `opencode.json` with `"type": "remote", "oauth": false`)
 - **Any MCP Client** (VS Code Copilot, Windsurf, Cline, Zed, Claude Desktop)
+
+Use a pass for just the folder you need. **Copy** and **Download** include the hidden key in the setup file or command. Keep that file private. Once you finish setup, use **Copy check prompt** to test your connection in a chat. This prompt has no key.
 
 ## MCP Tools (33 Tools) & Live MCP Resources
 
@@ -46,7 +50,7 @@ Open **Connect AI → Developer tools**. Clients that accept a bearer token can 
 - `multi_grep` — Multi-pattern OR-search over DO SQLite FTS5 + `<64 KB` hot text cache with enclosing section/function context and `max_tokens` budgeting.
 - `outline` — Structural skeleton (Markdown headings, TS/JS/Python/Go symbols with exact line numbers, or CSV/JSON schema + sample rows).
 - `read_batch` — Read up to 20 file/line-range slices in one call with shared `max_tokens` budgeting.
-- `apply_changeset` — Atomic multi-file write/edit/delete transaction (up to 20 operations) with pre-flight permission/secrets validation and fuzzy-resilient anchor edits.
+- `apply_changeset` checks up to 20 changes before it starts. Send one change per file. If another writer changes a file during the save, check `applied` and `results` before retrying. Earlier changes may already be saved.
 
 ### Core File, Semantic & Markdown Tools
 - `list_drives`, `list_files`, `glob_files`, `grep_files` (with `max_tokens`)

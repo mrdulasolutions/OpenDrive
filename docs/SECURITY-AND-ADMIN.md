@@ -6,7 +6,10 @@ OpenDrive includes defense-in-depth security controls designed for teams sharing
 - A pass covers one drive or folder with `read` or `read_write` access. Timed passes last 5 minutes to 12 hours. The Connect AI screen starts at 4 hours.
 - **No time limit** is opt-in. Sign in with a workspace key or passkey to use it. It stays active after browser sign-out. Turn it off under **Settings → Security & keys**. Revoking or rotating the issuing key also ends new AI passes tied to that key.
 - For the API, send `no_expiry: true` without `ttl_seconds` in `POST /v1/sandbox-tokens`. An unlimited pass returns `expires_at: null` and `ttl_seconds: 0`. Omitting both fields still creates a one-hour pass. Finder and the MCP tool for creating passes still issue timed passes.
-- Web connectors use Cloudflare’s OAuth provider with PKCE. A web app receives short-lived access tokens and can refresh while its pass is active. OpenDrive checks the pass on every web request and refresh. OpenDrive never sends the workspace key to the app.
+- Members can list and turn off passes issued by their own key or single sign-on identity. Admins can manage all passes, including older passes with no recorded issuer. Two keys with the same name still have separate access.
+- Web apps use OAuth with PKCE. OpenDrive checks the drive pass on each file request and refresh. Apps must request `files` to use file tools. With `files` alone, access lasts up to 15 minutes. Adding `offline_access` lets the app renew while the pass is active. If the app omits the scope field, the approval screen offers both. Older apps with an empty grant may need to reconnect. Dynamic client registrations expire after 90 days of inactivity.
+- Each approval creates a separate pass. Review earlier passes for the same site and turn off any you no longer need. Signing out or choosing a narrower folder on a new pass leaves earlier passes active.
+- If you ever pasted a key or setup command into chat, rotate that key or turn off the pass. Keep recovery cards and downloaded configs private.
 - **Protected Agent Instruction Paths**: Sandboxed passes are strictly blocked from modifying agent rules or CI workflows at **any** directory depth:
   - `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider.conf.yml`
   - `.grok/`, `.cursor/`, `.claude/`, `.gemini/`, `.codex/`, `.hermes/`, `.openclaw/`, `.opencode/`, `.github/workflows/`, `.github/copilot-instructions.md`
@@ -15,7 +18,7 @@ A folder pass uses the filtered event journal instead of the full live feed. It 
 
 ## 2. 1-Click Key Rotation & Emergency Lockdown
 - **Rotate any key**: `POST /v1/keys/:id/rotate` revokes the old key and mints a fresh replacement with the same role atomically (and swaps the active browser session if you rotate your own key).
-- **Drive lockdown**: `POST /v1/drives/:id/lockdown` immediately revokes all active passes on a drive.
+- **Drive lockdown** with `POST /v1/drives/:id/lockdown` turns off active passes and cancels pending Finder requests. New Finder mounts also end when the key used to connect is revoked or rotated.
 - **Workspace emergency lockdown**: `POST /v1/security/lockdown` revokes every API key and drive pass across the workspace, rotates any Tailscale proxy secret, and issues one brand-new Admin key.
 
 Changing a member’s role updates their personal keys and passkeys. New invitations replace old pending links. Membership changes retire passes issued by that member, including Finder passes. Sign in again and reconnect any drives you still need. Separately issued workspace keys have their own lifetime.

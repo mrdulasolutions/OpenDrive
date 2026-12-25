@@ -125,7 +125,7 @@ async function run() {
     assert(diff.status === 200 && diff.json?.from_text !== diff.json?.to_text, `diff failed: ${diff.text}`);
   });
 
-  await step("fff Speed Core: Orient + Fuzzy Find + Multi-Grep + Read-Batch + Atomic Changeset", async () => {
+  await step("fff Speed Core: Orient + Fuzzy Find + Multi-Grep + Read-Batch + Validated Changeset", async () => {
     const orient = await req("POST", `/v1/drives/${driveId}/orient`, {
       query: "rfndPol",
       symbols: ["Latency", "refund"],
@@ -151,7 +151,7 @@ async function run() {
     assert(rb.status === 200 && rb.json?.results?.length === 2, `read-batch failed: ${rb.text}`);
 
     const cs = await req("POST", `/v1/drives/${driveId}/files/changeset`, {
-      summary: "atomic multi-file batch",
+      summary: "multi-file batch",
       operations: [
         { path: "src/app.ts", action: "write", content: "export function greet(name: string) {\n  return `Hi ${name}`;\n}\n" },
         { path: "README.md", action: "write", content: "# Smoke Drive\n\nEverything works!\n" },
@@ -280,6 +280,11 @@ async function run() {
     const check = await req("POST", `/v1/artifacts/proposals/${fork.json.proposal.id}/sandbox-check`);
     assert(check.status === 200 && check.json?.proposal?.sandbox_status === "passed", `sandbox check failed: ${check.status} ${check.text}`);
 
+    if (!process.env.OPENDRIVE_API_KEY && ["localhost", "127.0.0.1"].includes(new URL(BASE).hostname)) {
+      const merge = await req("POST","/v1/artifacts/proposals/"+fork.json.proposal.id+"/merge",{revoke_tokens:true});
+      assert(merge.status===200 && merge.json.synced_files.length>0,"Could not sync proposal to test drive " + merge.status);
+    }
+
     // Cleanup test repos
     await req("DELETE", `/v1/artifacts/repos/${fork.json.fork.name}`);
     await req("DELETE", `/v1/artifacts/repos/${repoName}`);
@@ -347,6 +352,97 @@ async function run() {
   });
 
   if (!process.env.OPENDRIVE_API_KEY && ["localhost", "127.0.0.1"].includes(new URL(BASE).hostname)) {
+    await step("Simultaneous creates, edits, recovery copies and the next save", async () => {
+      const root = `/v1/drives/${driveId}/files`;
+      const path = "Concurrent/plan.txt";
+      const drafts = Array.from({length:6}, (_, i) => "Draft " + i + "\n");
+      const creates = await Promise.all(drafts.map(() =>
+        req("POST",root,{path,content:"Initial\n",create_only:true})));
+      assert(creates.filter(r=>r.status===201).length === 1 &&
+        creates.filter(r=>r.status===409 && r.json.error==="already_exists").length === drafts.length-1,
+        "Expected one create and clean duplicate responses, got " + creates.map(r=>r.status));
+      const id = creates.find(r=>r.status===201).json.file.document_id;
+      const writes = await Promise.all(drafts.map(content =>
+        req("POST",root,{path,content,expected_revision:1})));
+      assert(writes.filter(r=>r.status===200).length === 1 &&
+        writes.filter(r=>r.status===409 && r.json.error==="stale_version").length === drafts.length-1,
+        "Expected a single committed edit, got " + writes.map(r=>r.status));
+      for (const [i, result] of writes.entries()) {
+        const savedId = result.status === 200 ? id : result.json.conflict_document_id;
+        const saved = await req("GET",root + "/" + savedId + "/content?raw=1");
+        assert(saved.status===200 && saved.text===drafts[i], "Lost draft " + i);
+      }
+      const revision = writes.find(r=>r.status===200).json.file.revision;
+      const next = await req("PUT",root+"/"+id,{content:"Reviewed",expected_revision:revision,merge:false});
+      assert(next.status===200 && next.json.file.revision>revision, "Retry from latest revision failed");
+    });
+
+    await step("Save again after rollback without reusing file history", async () => {
+      const root = `/v1/drives/${driveId}`;
+      const save = content => req("POST",root+"/files",{path:"History/test.md",content});
+      const first = (await save("First")).json.file;
+      const snap = (await req("POST",root+"/snapshots",{name:"History test"})).json.snapshot;
+      const second = (await save("Second")).json.file;
+      const restore = await req("POST",root+"/snapshots/"+snap.id+"/restore");
+      assert(restore.status===200, "Rollback failed");
+      const file = root+"/files/"+first.document_id;
+      assert((await req("GET",file+"/content?raw=1")).text==="First","Rollback content did not match");
+      const third = await save("Third");
+      assert(third.status===200 && third.json.file.revision>second.revision,"Reused a historical revision");
+      const revert = await req("POST",file+"/revert",{revision:second.revision});
+      assert(revert.status===200 && (await req("GET",file+"/content?raw=1")).text==="Second",
+        "Editing after a rollback corrupted history");
+    });
+
+    await step("Multipart file, overlapping edit and batch validation", async () => {
+      const root = `/v1/drives/${driveId}`;
+      const path = "Upload/test.txt";
+      async function upload(content) {
+        const start = await req("POST",root+"/uploads/init",{path,content_type:"text/plain"});
+        assert(start.status===201,"Multipart init failed");
+        const {upload_id, r2_key, document_id} = start.json;
+        const target = root+"/uploads/"+encodeURIComponent(upload_id);
+        const part = await req("PUT",target+"/parts/1?key="+encodeURIComponent(r2_key),content,{"Content-Type":"text/plain"});
+        assert(part.status===200,"Part upload failed");
+        return () => req("POST",target+"/complete",{path,r2_key,document_id,parts:[{partNumber:1,etag:part.json.etag}]});
+      }
+      const create = await (await upload("Hello"))();
+      assert(create.status===201,"Multipart creation failed " + create.status);
+      const update = await (await upload("Later"))();
+      assert(update.status===200 && update.json.file.revision===2,"Multipart overwrite failed");
+      const finish = await upload("Delayed");
+      const op = {path,action:"write",content:"Latest",expected_revision:2};
+      const batch = operations => req("POST",root+"/files/changeset",{operations});
+      assert((await batch([op,op])).status===400,"Duplicate batch paths must fail before writing");
+      assert((await batch([op])).status===200,"Batch write failed");
+      assert((await finish()).status===409,"Outdated multipart upload replaced newer content");
+      const read = await req("GET",root+"/files/"+create.json.file.document_id+"/content?raw=1");
+      assert(read.text==="Latest","Lost batch edit");
+    });
+    await step("Reviewer approval and stale proposals", async () => {
+      const root = `/v1/drives/${driveId}`;
+      const path = "Review/plan.txt";
+      const policy = await req("POST",root+"/approval-policies",{folder_prefix:"Review",applies_to:"sandbox"});
+      assert(policy.status===201,"No approval policy");
+      const pass = await req("POST","/v1/sandbox-tokens",{drive_id:driveId,access:"read_write",folder_prefix:"Review"});
+      const headers = {Authorization:"Bearer "+pass.json.sandbox_token.token};
+      assert((await req("POST",root+"/uploads/init",{path},headers)).status===403,"Multipart needs review");
+      async function propose(content) {
+        const stage = await req("POST",root+"/files",{path,content},headers);
+        assert(stage.status===202 && stage.json.approval_id,"Missing proposal");
+        return "/v1/approvals/"+stage.json.approval_id;
+      }
+      const first = await propose("First");
+      const approved = await req("POST",first+"/approve",{});
+      assert(approved.status===200 && approved.json.file.revision===1,"Cannot approve a new document");
+      const stale = await propose("Second");
+      assert((await req("POST",root+"/files",{path,content:"Reviewed"})).status===200,"Admin edit failed");
+      assert((await req("POST",stale+"/approve",{})).status===409,"Outdated proposal overwrote a newer file");
+      assert((await req("POST",stale+"/reject",{})).status===200,"Cannot close stale proposal");
+      const latest = await propose("Third");
+      assert((await req("POST",latest+"/approve",{})).status===200,"Cannot approve current revision");
+    });
+
     await step("Local invitation, role update, single redemption and removal", async () => {
       const invite = await req("POST", "/v1/members/invite", {
         email: "reviewer@example.org", role: "read_write", send_email: false,

@@ -50,7 +50,7 @@ export async function claimFinder(c: AppContext) {
   const expires = new Date(Date.now() + lifetime * 1000).toISOString();
   const { token, displayPrefix } = generateSecretToken("od_sbx");
   type Mount = { id: string; drive_id: string; name: string; slug: string; access: string };
-  const [claimed, details] = await db.batch<Mount>([
+  const [claimed, , details] = await db.batch<Mount>([
     db.prepare(
       `INSERT INTO sandbox_tokens
         (id, workspace_id, drive_id, folder_prefix, name, prefix, token_hash, access, ttl_seconds, expires_at, created_by, created_at)
@@ -59,6 +59,11 @@ export async function claimFinder(c: AppContext) {
        WHERE r.ticket_hash = ? AND r.state = 'pending' AND r.expires_at > ? AND k.revoked_at IS NULL
        AND (r.access = 'read' OR k.role IN ('admin','read_write'))`
     ).bind(displayPrefix, await sha256Hex(token), lifetime, expires, now, hash, now),
+    db.prepare(
+      `INSERT INTO sandbox_issuers (token_id, key_id)
+       SELECT s.id, r.key_id FROM finder_requests r JOIN sandbox_tokens s ON s.id='sbx_' || r.id
+       WHERE r.ticket_hash=? AND r.state='pending'`
+    ).bind(hash),
     db.prepare(
       `UPDATE finder_requests SET state = 'opening'
        WHERE ticket_hash = ? AND state = 'pending' AND EXISTS

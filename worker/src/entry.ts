@@ -1,6 +1,6 @@
-import { AuthorizationError, OAuthError, OAuthProvider, type OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import { AuthorizationError, OAuthError, OAuthProvider, insufficientScope, type OAuthHelpers, type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import worker from "./index";
-import { lookupCredential } from "./auth";
+import { lookupCredential, sha256Hex } from "./auth";
 import { ensureSchema } from "./schema-init";
 
 export { DriveCoordinator } from "./index";
@@ -13,6 +13,22 @@ function problem(message: string, status = 400) {
   return Response.json({ message }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
+const supportedScopes = ["files", "offline_access"];
+const accessLifetime = 900;
+
+// KV can return a cached transaction in another location. After the provider
+// validates the browser binding, accept at most one decision per handle in D1.
+async function firstDecision(db: D1Database, handle: string) {
+  await ensureSchema(db);
+  const now = Date.now();
+  const [, saved] = await db.batch([
+    db.prepare("DELETE FROM oauth_decisions WHERE expires_at <= ?").bind(now),
+    db.prepare("INSERT OR IGNORE INTO oauth_decisions (handle_hash, expires_at) VALUES (?, ?)")
+      .bind(await sha256Hex(handle), now + 3600_000),
+  ]);
+  return saved.meta.changes === 1;
+}
+
 // Only the provider parses the authorization request, binds it to the browser
 // and chooses a callback. Never take client identity or a redirect from the UI.
 async function consent(req: Request, env: ConsentEnv, ctx: ExecutionContext) {
@@ -20,6 +36,11 @@ async function consent(req: Request, env: ConsentEnv, ctx: ExecutionContext) {
   const url = new URL(req.url);
   if (url.pathname === "/oauth/authorize" && req.method === "GET") {
     const request = await provider.parseAuthRequest(req);
+    // An omitted scope requests the default shown on the approval screen.
+    if (!url.searchParams.has("scope")) request.scope = [...supportedScopes];
+    if (!request.scope.includes("files") || request.scope.some((s) => !supportedScopes.includes(s))) {
+      return problem("This app must request files and may also request offline_access.");
+    }
     const info = await provider.describeConsent(request);
     if (!request.redirectUri.startsWith("https://") || info.redirectIsLoopback) {
       return problem("Use an HTTPS web app callback. For local clients use /mcp.");
@@ -52,15 +73,21 @@ async function consent(req: Request, env: ConsentEnv, ctx: ExecutionContext) {
   if (typeof body?.handle !== "string") return problem("Invalid request.");
   if (body.approve === false) {
     const declined = await provider.denyConsent(req, body.handle);
+    if (!await firstDecision(env.DB, body.handle)) return problem("This request was already reviewed.", 409);
     declined.headers.delete("Location");
     return Response.json({ redirect: declined.redirectTo }, { headers: declined.headers });
   }
   if (body.approve !== true || !req.headers.get("Authorization")?.startsWith("Bearer od_") ||
       typeof body.drive_id !== "string" || !body.drive_id || typeof body.folder_prefix !== "string" ||
-      !["read", "read_write"].includes(body.access) || ![3600, 14400, 43200, 0].includes(body.duration)) {
+      !["read", "read_write"].includes(body.access) || ![accessLifetime, 3600, 14400, 43200, 0].includes(body.duration)) {
     return problem("Choose a drive, permission and duration.");
   }
   const approved = await provider.approveConsent(req, body.handle);
+  if (!await firstDecision(env.DB, body.handle)) return problem("This request was already reviewed.", 409);
+  if (!approved.request.scope.includes("files") ||
+      (!approved.request.scope.includes("offline_access") && body.duration !== accessLifetime)) {
+    return problem("Start again with the permissions supported by this app.");
+  }
   const host = new URL(approved.request.redirectUri).host;
   // The same API enforces roles, scope, audit logging and lockdown for all clients.
   const result = await worker.fetch(new Request(url.origin + "/v1/sandbox-tokens", {
@@ -96,23 +123,33 @@ function webProvider(origin: string) {
     tokenEndpoint: "/oauth/token",
     clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: true,
-    scopesSupported: ["files", "offline_access"],
-    accessTokenTTL: 900,
+    scopesSupported: supportedScopes,
+    requiredScopes: ["files"],
+    accessTokenTTL: accessLifetime,
     // A user-selected expiry is enforced by D1 on every call and refresh.
     refreshTokenTTL: undefined,
-    clientRegistrationTTL: undefined,
-    async tokenExchangeCallback({ env, props }) {
+    // Dynamic registration has an idle lifetime independent of the drive pass.
+    clientRegistrationTTL: 90 * 86400,
+    async tokenExchangeCallback({ env, props, scope, requestedScope, grantType }) {
+      if (!requestedScope.includes("files")) {
+        throw new OAuthError("invalid_scope", { description: "File access is required." });
+      }
+      if (grantType === "refresh_token" && !scope.includes("offline_access")) {
+        throw new OAuthError("invalid_grant", { description: "Renewal was not approved." });
+      }
       await ensureSchema(env.DB);
       const pass = await lookupCredential(env.DB, { id: (props as Grant).id }, true);
       if (!pass) throw new OAuthError("invalid_grant", { description: "The OpenDrive pass has ended." });
+      if (!requestedScope.includes("offline_access")) return { refreshTokenTTL: 0 };
       if (!pass.expiresAt) return;
       const remaining = Math.max(60, Math.floor((Date.parse(pass.expiresAt) - Date.now()) / 1000));
-      return { accessTokenTTL: Math.min(900, remaining), refreshTokenTTL: remaining };
+      return { accessTokenTTL: Math.min(accessLifetime, remaining), refreshTokenTTL: remaining };
     },
     apiHandler: {
       async fetch(req, env, ctx) {
         if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
-        const pass = ctx.props as Grant;
+        const { auth, props: pass } = ctx as OAuthResourceContext<Grant>;
+        if (!auth.scope.includes("files")) return insufficientScope(auth, ["files"]);
         // Drop caller-supplied API keys, cookies and proxy headers at this boundary.
         return worker.fetch(new Request(origin + resourcePath, {
           method: "POST", headers: { Authorization: "Bearer " + pass.token, "Content-Type": "application/json" },
@@ -131,6 +168,13 @@ export default {
       return worker.fetch(request, env, ctx);
     }
     try {
+      if (url.pathname === "/oauth/register" || url.pathname === "/oauth/authorize") {
+        const key = [url.host, url.pathname, request.headers.get("CF-Connecting-IP") || "local"].join("|");
+        if (!(await env.OAUTH_LIMIT.limit({ key })).success) {
+          return Response.json({ error: "temporarily_unavailable" },
+            { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
+        }
+      }
       // Keep the provider and its discovery metadata bound to this deployment origin.
       // Support clients that try the root metadata before the resource-specific URL.
       if (url.pathname === "/.well-known/oauth-protected-resource") {

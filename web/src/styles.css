@@ -2582,34 +2582,6 @@ input:focus, select:focus {
   flex-shrink: 0;
 }
 
-.cursor-deeplink-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.9rem;
-  padding: 0.85rem 1rem;
-  border-radius: var(--radius-md);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  flex-wrap: wrap;
-}
-
-.cursor-deeplink-bar p {
-  margin: 0.18rem 0 0;
-  font-size: 12.5px;
-}
-
-.cursor-deeplink-btns {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.cursor-deeplink-btns a {
-  text-decoration: none;
-}
-
 .code-block-shell {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);

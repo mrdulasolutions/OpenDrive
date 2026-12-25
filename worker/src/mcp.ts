@@ -338,7 +338,7 @@ const MCP_TOOLS = [
   {
     name: "apply_changeset",
     description:
-      "Atomically pre-flight validate and apply up to 20 write/edit/delete operations in one call with resilient fuzzy edits.",
+      "Validate up to 20 changes before applying them, one per path. Check applied results before retrying a conflict.",
     inputSchema: {
       type: "object",
       required: ["operations"],
