@@ -173,8 +173,6 @@ export function ArtifactsPanel({
 
   useEffect(() => {
     if (activeDriveId) {
-      setNewDriveId((prev) => prev || activeDriveId);
-      setImportDriveId((prev) => prev || activeDriveId);
       setSyncDriveId((prev) => prev || activeDriveId);
     }
   }, [activeDriveId]);
@@ -324,12 +322,12 @@ export function ArtifactsPanel({
         });
       }
 
-      const seedDriveId = newDriveId || activeDriveId;
-      if (seedWithDriveFiles && seedDriveId) {
+      // Only seed drive files when the user explicitly linked a drive (never for Standalone repos)
+      if (seedWithDriveFiles && newDriveId) {
         try {
-          const seedDriveName = driveMap.get(seedDriveId)?.name || "OpenDrive";
+          const seedDriveName = driveMap.get(newDriveId)?.name || "OpenDrive";
           const syncRes = await api.syncDriveToArtifact(res.repo.name, {
-            drive_id: seedDriveId,
+            drive_id: newDriveId,
             message: `Initial sync from ${seedDriveName}`,
           });
           const sha = syncRes.commit_sha || syncRes.commit || syncRes.sha || syncRes.hash || "";
@@ -349,7 +347,7 @@ export function ArtifactsPanel({
           );
         }
       } else {
-        onNotify?.("success", `Created Git repository "${res.repo.name}".`);
+        onNotify?.("success", `Created empty standalone Git repository "${res.repo.name}".`);
       }
 
       await loadRepos();
@@ -462,7 +460,7 @@ export function ArtifactsPanel({
         fork_name: slugifyRepoName(forkName) || undefined,
         title: forkTitle.trim() || `Agent changes on ${forkSource.name}`,
         description: forkDesc.trim() || undefined,
-        drive_id: forkSource.drive_id ?? activeDriveId ?? null,
+        drive_id: forkSource.drive_id ?? null,
         ttl_seconds: forkTtl,
         create_proposal: forkCreateProposal,
       });
@@ -720,7 +718,7 @@ export function ArtifactsPanel({
                 />
               </label>
             </div>
-            {(newDriveId || activeDriveId) && (
+            {newDriveId ? (
               <label className="toggle-inline">
                 <input
                   type="checkbox"
@@ -729,11 +727,13 @@ export function ArtifactsPanel({
                 />
                 <span>
                   Seed with current drive files right away
-                  {driveMap.get(newDriveId || activeDriveId)
-                    ? ` (${driveMap.get(newDriveId || activeDriveId)?.name})`
-                    : ""}
+                  {driveMap.get(newDriveId) ? ` (${driveMap.get(newDriveId)?.name})` : ""}
                 </span>
               </label>
+            ) : (
+              <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+                Standalone mode: creates a clean, empty Git repository with no files copied from any drive.
+              </p>
             )}
             <div>
               <button
@@ -744,7 +744,7 @@ export function ArtifactsPanel({
                 <IconPlus size={14} />
                 <span>
                   {submittingCreate
-                    ? seedWithDriveFiles && (newDriveId || activeDriveId)
+                    ? seedWithDriveFiles && newDriveId
                       ? "Creating & syncing drive..."
                       : "Creating..."
                     : "Create Git Repository"}
@@ -988,7 +988,11 @@ export function ArtifactsPanel({
                       <span className="pill-soft" style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
                         {repo.defaultBranch || "main"}
                       </span>
-                      {linkedDrive && <span className="pill-accent">Drive: {linkedDrive.name}</span>}
+                      {linkedDrive ? (
+                        <span className="pill-accent">Drive: {linkedDrive.name}</span>
+                      ) : (
+                        <span className="pill-soft">Standalone</span>
+                      )}
                       {forkOrigin && <span className="pill-warn">Fork of {forkOrigin}</span>}
                       {repo.source && repo.source.startsWith("http") && (
                         <span className="pill-soft">Imported</span>
@@ -1074,6 +1078,13 @@ export function ArtifactsPanel({
                 <span className="pill-soft" style={{ fontFamily: "var(--font-mono)" }}>
                   {selectedRef}
                 </span>
+                {repoDetail?.repo.drive_id ? (
+                  <span className="pill-accent">
+                    Drive: {driveMap.get(repoDetail.repo.drive_id)?.name || repoDetail.repo.drive_id}
+                  </span>
+                ) : (
+                  <span className="pill-soft">Standalone</span>
+                )}
                 {repoDetail?.repo.parent_repo_name && (
                   <span className="pill-warn">Fork of {repoDetail.repo.parent_repo_name}</span>
                 )}
@@ -1087,29 +1098,51 @@ export function ArtifactsPanel({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={syncingRepo || loadingDetail}
-                title="Commit current OpenDrive files directly into this Git repository"
-                onClick={() => void handleSyncDriveToGit(selectedRepoName)}
-              >
-                <IconGitBranch size={13} />
-                <span>{syncingRepo ? "Syncing Drive..." : "Sync Drive → Git"}</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={syncingRepo || loadingDetail}
-                title="Choose source drive and custom Git commit message"
-                onClick={() => {
-                  setSyncDriveId(repoDetail?.repo.drive_id || activeDriveId || drives[0]?.id || "");
-                  setShowSyncModal((v) => !v);
-                }}
-              >
-                <IconUpload size={13} />
-                <span>Commit options</span>
-              </button>
+              {repoDetail?.repo.drive_id ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={syncingRepo || loadingDetail}
+                    title="Commit current linked OpenDrive files directly into this Git repository"
+                    onClick={() =>
+                      void handleSyncDriveToGit(selectedRepoName, {
+                        driveId: repoDetail.repo.drive_id || undefined,
+                      })
+                    }
+                  >
+                    <IconGitBranch size={13} />
+                    <span>{syncingRepo ? "Syncing Drive..." : "Sync Drive → Git"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={syncingRepo || loadingDetail}
+                    title="Choose source drive and custom Git commit message"
+                    onClick={() => {
+                      setSyncDriveId(repoDetail.repo.drive_id || activeDriveId || drives[0]?.id || "");
+                      setShowSyncModal((v) => !v);
+                    }}
+                  >
+                    <IconUpload size={13} />
+                    <span>Commit options</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={syncingRepo || loadingDetail}
+                  title="Optionally copy files from one of your drives into this standalone repo"
+                  onClick={() => {
+                    setSyncDriveId(activeDriveId || drives[0]?.id || "");
+                    setShowSyncModal((v) => !v);
+                  }}
+                >
+                  <IconUpload size={13} />
+                  <span>Import from Drive...</span>
+                </button>
+              )}
 
               {repoDetail?.branches && repoDetail.branches.length > 1 && (
                 <select
@@ -1335,18 +1368,46 @@ export function ArtifactsPanel({
                       }}
                       className="muted"
                     >
-                      <span>
-                        Empty repository or folder. Sync your OpenDrive files in 1 click or mint a write token to push.
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={syncingRepo}
-                        onClick={() => void handleSyncDriveToGit(selectedRepoName)}
-                      >
-                        <IconGitBranch size={13} />
-                        <span>{syncingRepo ? "Syncing Drive..." : "Sync Drive → Git Commit"}</span>
-                      </button>
+                      {repoDetail?.repo.drive_id ? (
+                        <>
+                          <span>
+                            Empty repository or folder. Sync your linked drive files in 1 click or mint a write token to push.
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={syncingRepo}
+                            onClick={() =>
+                              void handleSyncDriveToGit(selectedRepoName, {
+                                driveId: repoDetail.repo.drive_id || undefined,
+                              })
+                            }
+                          >
+                            <IconGitBranch size={13} />
+                            <span>{syncingRepo ? "Syncing Drive..." : "Sync Drive → Git Commit"}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            Empty standalone Git repository. Mint a write token to <code>git push</code> your own files, or click{" "}
+                            <strong>Import from Drive...</strong> above if you want to pull files from a drive.
+                          </span>
+                          {repoDetail?.repo && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={mintingFor === repoDetail.repo.name}
+                              onClick={() => void handleMintToken(repoDetail.repo, "write", 3600)}
+                            >
+                              <IconKey size={13} />
+                              <span>
+                                {mintingFor === repoDetail.repo.name ? "Minting..." : "Mint Git Push Token"}
+                              </span>
+                            </button>
+                          )}
+                        </>
+                      )}
                     </div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column" }}>
