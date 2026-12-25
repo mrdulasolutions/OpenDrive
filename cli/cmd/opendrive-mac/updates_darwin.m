@@ -68,6 +68,11 @@
         updaterDelegate:self userDriverDelegate:self];
     [self.controller startUpdater];
 }
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (!self.addDrives) return;
+    while ([menu indexOfItem:self.check] > 1) [menu removeItemAtIndex:1];
+    self.addDrives(menu);
+}
 - (void)menuWillOpen:(NSMenu *)menu {
     SPUUpdater *updater = self.controller.updater;
     self.check.enabled = updater.canCheckForUpdates && !self.gate.pending && !self.gate.restarting;
@@ -116,6 +121,7 @@
 }
 - (void)updater:(SPUUpdater *)updater didAbortWithError:(NSError *)error {
     self.gate.restarting = NO;
+    self.gate.install = nil;
 }
 @end
 #endif

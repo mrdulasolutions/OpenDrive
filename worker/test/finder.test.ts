@@ -59,6 +59,43 @@ describe("Finder connections", () => {
     expect(await authenticate(body.token)).toBeNull();
   });
 
+  it("only saves explicit browser opt-ins and can reconnect after the request expires", async () => {
+    const args = {drive_id:"d1",read_only:true,remember:true};
+    expect((await request("",{...args,remember:"yes"})).status).toBe(400);
+    const {id,ticket} = await (await request("",args)).json() as {id:string;ticket:string};
+    const claimed = await (await request("/claim",{ticket})).json() as {token:string;remember:boolean};
+    expect(claimed.remember).toBe(true);
+    const auth = (await authenticate(claimed.token))!;
+    expect(auth.expiresAt).toBeTruthy();
+    expect((await request("/"+id+"/resume",{},auth)).status).toBe(410);
+    expect((await request("/"+id+"/result",{state:"saved"},auth)).status).toBe(200);
+    expect((await request("/"+id+"/result",{state:"saved"},auth)).status).toBe(410);
+    expect((await (await request("/"+id)).json())).toEqual({state:"saved"});
+    db.prepare("DELETE FROM finder_requests WHERE id=?").run(id);
+    const saved = (await authenticate(claimed.token))!;
+    expect(saved.expiresAt).toBeUndefined();
+    expect(saved).toMatchObject({scopedDriveId:"d1",role:"read"});
+    expect(await (await request("/"+id+"/resume",{},saved)).json()).toMatchObject({drive_id:"d1",access:"read"});
+    expect((await request("/"+id+"/resume",{},owner)).status).toBe(403);
+    db.exec("UPDATE api_keys SET revoked_at='now'");
+    try { expect(await authenticate(claimed.token)).toBeNull(); }
+    finally { db.exec("UPDATE api_keys SET revoked_at=NULL"); }
+    expect((await request("/"+id+"/close",{},saved)).status).toBe(200);
+    expect(await authenticate(claimed.token)).toBeNull();
+  });
+
+  it("cannot promote ordinary, expired or already completed Finder connections",async () => {
+    for (const kind of ["ordinary","expired","completed"]) {
+      const {id,ticket} = await (await request("",{drive_id:"d1",read_only:false,remember:kind!=="ordinary"})).json() as {id:string;ticket:string};
+      const {token} = await (await request("/claim",{ticket})).json() as {token:string};
+      const auth = (await authenticate(token))!;
+      if(kind==="expired") db.prepare("UPDATE finder_requests SET expires_at='2000' WHERE id=?").run(id);
+      if(kind==="completed") await request("/"+id+"/result",{state:"mounted"},auth);
+      expect((await request("/"+id+"/result",{state:"saved"},auth)).status).toBe(kind==="ordinary"?403:410);
+      expect((await authenticate(token))?.expiresAt).toBeTruthy();
+    }
+  });
+
   it("rejects invalid scopes and access escalation", async () => {
     const args = { drive_id: "d1", read_only: false };
     expect((await request("", args, {...owner,role:"read"})).status).toBe(403);

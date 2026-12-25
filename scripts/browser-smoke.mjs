@@ -84,6 +84,15 @@ try {
   await button(peer,"Delete empty folder").click();
   await button(peer,"Delete folder").click();
   await button(page,"Archive").waitFor({state:"hidden"});
+  await peer.getByTitle("Mount on Mac, Windows, or Linux").click();
+  await button(peer,"macOS").click();
+  const remember = peer.getByRole("checkbox",{name:"Reconnect at login on this Mac"});
+  assert.equal(await remember.isChecked(), false);
+  await remember.check();
+  await peer.getByText(/Access lasts until you forget/).waitFor();
+  await button(peer,"View only").click();
+  assert.equal(await remember.isChecked(), false);
+  console.log("PASS Finder login is optional and resets on access changes");
   await peer.close();
   await page.locator(".breadcrumbs .crumb").first().click();
   await page.locator('input[placeholder="Filter file names…"]').fill("Reports");

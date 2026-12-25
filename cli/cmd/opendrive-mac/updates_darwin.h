@@ -15,6 +15,7 @@
 #import <Sparkle/Sparkle.h>
 
 @interface ODUpdates : NSObject <SPUUpdaterDelegate, SPUStandardUserDriverDelegate, NSMenuDelegate>
+@property(nonatomic, copy) void (^addDrives)(NSMenu *);
 - (void)startWithGate:(ODInstallGate *)gate;
 @end
 #endif

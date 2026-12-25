@@ -14,8 +14,9 @@ finderRoutes.post("/", async (c) => {
   if (auth.tokenType !== "api_key" || auth.tokenId.startsWith("sso_")) {
     return c.json({ error: "forbidden", message: "Use a workspace key to connect Finder." }, 403);
   }
-  const body = await c.req.json<{ drive_id: string; read_only: boolean }>();
-  if (!body || typeof body.drive_id !== "string" || typeof body.read_only !== "boolean") {
+  const body = await c.req.json<{ drive_id: string; read_only: boolean; remember?: boolean }>();
+  if (!body || typeof body.drive_id !== "string" || typeof body.read_only !== "boolean" ||
+      (body.remember !== undefined && typeof body.remember !== "boolean")) {
     return c.json({ error: "bad_request" }, 400);
   }
   if (!body.read_only && !canWrite(auth)) {
@@ -23,7 +24,9 @@ finderRoutes.post("/", async (c) => {
   }
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, body.drive_id);
   if (!drive || drive.id !== body.drive_id) return c.json({ error: "not_found" }, 404);
-  const id = crypto.randomUUID();
+  // The server records the browser's opt-in on the request, never in the
+  // app URL. An ordinary 12-hour grant cannot opt itself into persistence.
+  const id = (body.remember === true ? "mac_" : "") + crypto.randomUUID();
   const ticket = crypto.randomUUID() + crypto.randomUUID();
   const db = c.env.DB;
   const expires = new Date(Date.now() + 120_000).toISOString();
@@ -36,7 +39,7 @@ finderRoutes.post("/", async (c) => {
       body.read_only ? "read" : "read_write", expires),
   ]);
   c.header("Cache-Control", "no-store");
-  return c.json({ id, ticket, expires_at: expires }, 201);
+  return c.json({ id, ticket, remember: body.remember === true, expires_at: expires }, 201);
 });
 
 // Claim and mint in the same D1 transaction. A racing second request cannot
@@ -75,7 +78,7 @@ export async function claimFinder(c: AppContext) {
   ]);
   if (claimed.meta.changes !== 1 || !details.results.length) return c.json(expired, 410);
   c.header("Cache-Control", "no-store");
-  return c.json({ ...details.results[0], token, expires_at: expires });
+  return c.json({ ...details.results[0], remember: details.results[0].id.startsWith("mac_"), token, expires_at: expires });
 }
 
 finderRoutes.get("/:id", async (c) => {
@@ -83,6 +86,22 @@ finderRoutes.get("/:id", async (c) => {
   const row = await c.env.DB.prepare(
     "SELECT state FROM finder_requests WHERE id = ? AND workspace_id = ? AND key_id = ? AND expires_at > ?"
   ).bind(c.req.param("id"), auth.workspaceId, auth.tokenId, new Date().toISOString()).first<{ state: string }>();
+  c.header("Cache-Control", "no-store");
+  return row ? c.json(row) : c.json(expired, 410);
+});
+
+// Revalidate the original drive, role and issuing key on every reconnect.
+finderRoutes.post("/:id/resume", async (c) => {
+  const auth = c.get("auth");
+  const id = c.req.param("id");
+  if (!id.startsWith("mac_") || auth.tokenType !== "sandbox_token" || auth.tokenId !== "sbx_" + id) {
+    return c.json({ error: "forbidden" }, 403);
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT s.drive_id,s.access,d.name,d.slug FROM sandbox_tokens s
+     JOIN drives d ON d.id=s.drive_id AND d.workspace_id=s.workspace_id
+     WHERE s.id=? AND s.workspace_id=? AND s.revoked_at IS NULL AND s.ttl_seconds=0 AND s.expires_at=''`
+  ).bind(auth.tokenId, auth.workspaceId).first();
   c.header("Cache-Control", "no-store");
   return row ? c.json(row) : c.json(expired, 410);
 });
@@ -104,6 +123,27 @@ finderRoutes.post("/:id/result", async (c) => {
     return c.json({ error: "forbidden" }, 403);
   }
   const { state } = await c.req.json<{ state: string }>();
+  // Upgrade only after this Mac has both mounted the volume and put its
+  // drive-only pass in Keychain. Interrupted setups and older apps stay timed.
+  if (state === "saved") {
+    if (!id.startsWith("mac_")) return c.json({ error: "forbidden" }, 403);
+    const now = new Date().toISOString();
+    const [saved] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE sandbox_tokens SET ttl_seconds=0,expires_at='',name='Finder · Saved Mac'
+         WHERE id=? AND workspace_id=? AND revoked_at IS NULL AND expires_at>?
+         AND EXISTS (SELECT 1 FROM finder_requests r JOIN api_keys k ON k.id=r.key_id AND k.workspace_id=r.workspace_id
+           WHERE r.id=? AND r.workspace_id=sandbox_tokens.workspace_id AND r.drive_id=sandbox_tokens.drive_id
+           AND r.state='opening' AND r.expires_at>? AND r.access=sandbox_tokens.access
+           AND k.revoked_at IS NULL AND (r.access='read' OR k.role IN ('admin','read_write')))`
+      ).bind(auth.tokenId, auth.workspaceId, now, id, now),
+      c.env.DB.prepare(
+        `UPDATE finder_requests SET state='saved' WHERE id=? AND state='opening'
+         AND EXISTS (SELECT 1 FROM sandbox_tokens WHERE id=? AND ttl_seconds=0 AND revoked_at IS NULL)`
+      ).bind(id, auth.tokenId),
+    ]);
+    return saved.meta.changes === 1 ? c.json({ ok:true }) : c.json(expired, 410);
+  }
   if (!["mounted", "connected", "opened", "busy", "failed"].includes(state)) return c.json({ error: "bad_request" }, 400);
   const db = c.env.DB;
   const update = db.prepare(

@@ -105,7 +105,7 @@ Fix the date in the web app or on your mounted drive and save the invite. Ask th
 
 ## Open the drive on your computer
 
-**Mac** · [Download OpenDrive](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** in the web app. Look under **Locations** for your drive. The Mac app checks for updates each day and waits for you to eject all drives before it restarts.
+**Mac** · [Download OpenDrive](https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/OpenDrive-Mac.zip) and open the app once. Click **Open in Finder** in the web app. Look under **Locations** for your drive. Want it back after a restart? In **Mount drive**, turn on **Reconnect at login on this Mac** before you connect. OpenDrive 1.2 or later keeps that drive’s pass in Keychain. Use the menu bar to open the web app, reconnect or eject a drive, or check for updates.
 
 **Windows and Linux** · Open **Mount drive** in the web app and pick your system. See the [desktop guide](docs/DESKTOP-AND-CLI.md) for more setup options.
 

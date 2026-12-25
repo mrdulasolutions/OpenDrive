@@ -26,7 +26,7 @@ export function useFinder(api: OpenDriveApi) {
     return () => pending.current?.abort();
   }, [api, reset]);
 
-  const open = async (drive: string, readOnly: boolean) => {
+  const open = async (drive: string, readOnly: boolean, remember = false) => {
     // Some browsers require a direct user gesture to open an app. On retry
     // reuse the pending link synchronously and leave its status poll running.
     if (launch?.stage === "install" && launch.drive === drive && launch.readOnly === readOnly &&
@@ -54,7 +54,8 @@ export function useFinder(api: OpenDriveApi) {
     show("waiting", "Allow your browser to open OpenDrive if asked.");
     try {
       const until = performance.now() + 110_000;
-      const { id, ticket } = await api.requestFinder(drive, readOnly, signal);
+      const { id, ticket, remember: approved } = await api.requestFinder(drive, readOnly, signal, remember);
+      if (remember && !approved) throw new Error("Update your OpenDrive server to reconnect at login.");
       if (signal.aborted) return;
       if (!id || !ticket) throw new Error("Update your OpenDrive server to connect Finder.");
       const params = new URLSearchParams({ server: location.origin, ticket });
@@ -69,6 +70,14 @@ export function useFinder(api: OpenDriveApi) {
         if (signal.aborted) return;
         const { state } = await api.finderStatus(id, signal);
         if (signal.aborted) return;
+        if (state === "saved") {
+          show("done", "Saved on this Mac. Your drive will reconnect when you log in. Use the OpenDrive menu to manage it.");
+          return;
+        }
+        if (remember && ["mounted", "opened", "connected"].includes(state)) {
+          show("error", "Connected, but this request didn’t save a new login. Check the OpenDrive menu. If the drive isn’t saved, update to Mac 1.2 or later, eject it and try again.");
+          return;
+        }
         if (state === "mounted" || state === "opened") {
           show("done", "Opened in Finder. Use the eject button under Locations to disconnect.");
           return;

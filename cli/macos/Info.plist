@@ -8,8 +8,8 @@
   <key>CFBundleIconFile</key><string>OpenDrive.icns</string>
   <key>CFBundleIdentifier</key><string>com.mrdulasolutions.opendrive.finder</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>4</string>
-  <key>CFBundleShortVersionString</key><string>1.1.1</string>
+  <key>CFBundleVersion</key><string>5</string>
+  <key>CFBundleShortVersionString</key><string>1.2.0</string>
   <key>SUFeedURL</key><string>https://github.com/mrdulasolutions/OpenDrive/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>2UHC32XsDXqPoiyntw+mUHw8iKnYwbZQPccyOZbsdw0=</string>
   <key>SUEnableAutomaticChecks</key><true/>

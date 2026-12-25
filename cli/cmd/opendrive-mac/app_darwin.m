@@ -3,6 +3,8 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreServices/CoreServices.h>
 #import <sys/mount.h>
+#import <ServiceManagement/ServiceManagement.h>
+#import <Security/Security.h>
 #import "_cgo_export.h"
 #import "updates_darwin.h"
 
@@ -52,6 +54,13 @@ static void addVolume(NSURL *url) {
     CFRelease(volumes);
 }
 
+// Login restores the Locations entry without opening a window per drive.
+void pinVolume(const char *path) {
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        addVolume([NSURL fileURLWithPath:[NSString stringWithUTF8String:path] isDirectory:YES]);
+    });
+}
+
 int openVolume(const char *path) {
     __block BOOL opened = NO;
     dispatch_sync(dispatch_get_main_queue(), ^{
@@ -95,8 +104,64 @@ int confirmServer(const char *origin) {
     return accepted;
 }
 
+// The app's local login keychain owns this item. Neither the credential
+// nor its destination is read from a preferences file or a launch argument.
+static NSDictionary *driveItem(void) {
+    return @{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService:@"com.mrdulasolutions.opendrive.finder.saved-drives",
+             (__bridge id)kSecAttrAccount:@"OpenDrive for Mac"};
+}
+char *readDrives(void) {
+    @autoreleasepool {
+        NSMutableDictionary *query = [NSMutableDictionary dictionaryWithDictionary:driveItem()];
+        query[(__bridge id)kSecReturnData] = @YES;
+        CFTypeRef data = NULL;
+        OSStatus result = SecItemCopyMatching((__bridge CFDictionaryRef)query, &data);
+        if (result == errSecItemNotFound) return strdup("{}");
+        if (result != errSecSuccess || !data) return NULL;
+        NSString *value = [[NSString alloc] initWithData:(__bridge NSData *)data encoding:NSUTF8StringEncoding];
+        CFRelease(data);
+        char *copy = value ? strdup(value.UTF8String) : NULL;
+        [value release];
+        return copy;
+    }
+}
+int writeDrives(const char *json) {
+    @autoreleasepool {
+        NSDictionary *query = driveItem();
+        if (!strcmp(json, "{}")) {
+            OSStatus result = SecItemDelete((__bridge CFDictionaryRef)query);
+            return result == errSecSuccess || result == errSecItemNotFound;
+        }
+        NSDictionary *update = @{(__bridge id)kSecValueData:[NSData dataWithBytes:json length:strlen(json)]};
+        OSStatus result = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
+        if (result == errSecItemNotFound) {
+            NSMutableDictionary *item = [NSMutableDictionary dictionaryWithDictionary:query];
+            [item addEntriesFromDictionary:update];
+            item[(__bridge id)kSecAttrLabel] = @"OpenDrive saved drives";
+            result = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+        }
+        return result == errSecSuccess;
+    }
+}
+
+static BOOL registerLogin(void) {
+    if (@available(macOS 13.0, *)) {
+        SMAppService *service = SMAppService.mainAppService;
+        if (service.status == SMAppServiceStatusNotRegistered) [service registerAndReturnError:nil];
+        return service.status == SMAppServiceStatusEnabled;
+    }
+    return NO;
+}
+int enableLogin(void) {
+    __block BOOL ok = NO;
+    dispatch_sync(dispatch_get_main_queue(), ^{ ok = registerLogin(); });
+    return ok;
+}
+
 @interface DriveDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic) BOOL receivedLink;
+@property(nonatomic) BOOL loggingOut;
 @property(nonatomic, strong) NSAlert *welcome;
 @property(nonatomic, strong) ODInstallGate *gate;
 #ifdef OPENDRIVE_SPARKLE
@@ -108,15 +173,103 @@ void finishLink(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         DriveDelegate *delegate = (DriveDelegate *)NSApp.delegate;
         [delegate.gate finishLink];
+        if (delegate.loggingOut && !delegate.gate.activeLinks) {
+            delegate.loggingOut = NO;
+            [NSApp replyToApplicationShouldTerminate:YES];
+        }
     });
 }
 
+void scheduleRestore(const char *identifier) {
+    NSString *driveID = [[NSString alloc] initWithUTF8String:identifier];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DriveDelegate *delegate = (DriveDelegate *)NSApp.delegate;
+        if (!delegate.loggingOut && [delegate.gate beginLink]) driveAction((char *)driveID.UTF8String, "auto");
+    });
+    [driveID release];
+}
+
 @implementation DriveDelegate
+
+- (void)toggleLogin:(NSMenuItem *)sender {
+    if (@available(macOS 13.0, *)) {
+        SMAppService *service = SMAppService.mainAppService;
+        if (service.status == SMAppServiceStatusEnabled) {
+            NSError *error = nil;
+            if (![service unregisterAndReturnError:&error]) notice(@"Open at Login", error.localizedDescription);
+        } else if (!registerLogin()) {
+            notice(@"Allow OpenDrive at login", @"Turn on OpenDrive in System Settings → General → Login Items.");
+            [SMAppService openSystemSettingsLoginItems];
+        }
+    }
+}
+- (void)openConsole:(NSMenuItem *)sender {
+    NSURL *url = [NSURL URLWithString:sender.representedObject];
+    if ([url.scheme isEqualToString:@"https"] && url.host.length) {
+        [NSWorkspace.sharedWorkspace openURL:url];
+    } else {
+        notice(@"Connect a workspace", @"Sign in to your OpenDrive site and choose Mount drive to add your first drive.");
+    }
+}
+- (void)useDrive:(NSMenuItem *)sender {
+    NSDictionary *info = sender.representedObject;
+    NSString *action = info[@"action"];
+    NSDictionary *d = info[@"drive"];
+    if ([action isEqualToString:@"forget"]) {
+        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+        alert.messageText = [NSString stringWithFormat:@"Forget %@?",d[@"Name"]];
+        alert.informativeText = @"This removes your saved access on this Mac. Your files stay on the drive.";
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Forget Drive"];
+        if ([alert runModal] != NSAlertSecondButtonReturn) return;
+    }
+    if (!self.loggingOut && [self.gate beginLink]) driveAction((char *)[d[@"ID"] UTF8String],(char *)action.UTF8String);
+}
+- (void)addDriveItems:(NSMenu *)menu {
+    char *raw = driveMenu();
+    NSDictionary *list = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:nil];
+    free(raw);
+    NSArray *drives = list[@"Drives"];
+    NSString *origin = list[@"Origin"];
+    if (!origin.length) origin = [drives.firstObject objectForKey:@"Origin"];
+    __block NSInteger at = 1;
+    NSMenuItem *(^add)(NSString *, SEL, id) = ^NSMenuItem *(NSString *title, SEL action, id info) {
+        NSMenuItem *item = [menu insertItemWithTitle:title action:action keyEquivalent:@"" atIndex:at++];
+        item.representedObject = info;
+        item.target = self;
+        item.enabled = action != NULL && !self.gate.restarting;
+        return item;
+    };
+    add(@"Open Web App", @selector(openConsole:), origin);
+    for (NSDictionary *d in drives) {
+        [menu insertItem:NSMenuItem.separatorItem atIndex:at++];
+        BOOL active = [d[@"Mounted"] boolValue], busy = [d[@"Busy"] boolValue];
+        NSString *name = d[@"Name"];
+        NSString *status = d[@"Status"];
+        if (busy) status = @"Working…";
+        if (!status.length) status = active ? @"Connected" : @"Ejected";
+        NSString *mode = [d[@"ReadOnly"] boolValue] ? @"View only" : @"Read & edit";
+        NSString *duration = [d[@"Saved"] boolValue] ? @"Saved" : @"Temporary";
+        add([NSString stringWithFormat:@"%@ · %@ · %@",status,mode,duration],NULL,nil);
+        SEL command = busy ? NULL : @selector(useDrive:);
+        NSString *title = active ? [NSString stringWithFormat:@"Open %@ in Finder",name] : [@"Reconnect " stringByAppendingString:name];
+        add(title,command,@{@"drive":d,@"action":active ? @"open" : @"connect"}).toolTip = d[@"Origin"];
+        if (active) add([@"Eject " stringByAppendingString:name],command,@{@"drive":d,@"action":@"eject"});
+        else add([NSString stringWithFormat:@"Forget %@…",name],command,@{@"drive":d,@"action":@"forget"});
+    }
+    [menu insertItem:NSMenuItem.separatorItem atIndex:at++];
+    if (@available(macOS 13.0, *)) {
+        NSMenuItem *login = add(@"Open at Login", @selector(toggleLogin:), nil);
+        login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    [menu insertItem:NSMenuItem.separatorItem atIndex:at++];
+}
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     self.receivedLink = YES;
     [self.welcome.window orderOut:nil];
     self.welcome = nil;
     if (urls.count != 1) return;
+    if (self.loggingOut) return;
     if (![self.gate beginLink]) {
         notice(@"OpenDrive is updating", @"Click Open in Finder again after OpenDrive restarts.");
         return;
@@ -124,7 +277,28 @@ void finishLink(void) {
     openLink((char *)urls.firstObject.absoluteString.UTF8String);
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    return self.gate.activeLinks ? NSTerminateCancel : NSTerminateNow;
+    if (!self.gate.activeLinks) return NSTerminateNow;
+    NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    OSType reason = [event attributeDescriptorForKeyword:kAEQuitReason].enumCodeValue;
+    if (!reason) reason = [event paramDescriptorForKeyword:kAEQuitReason].enumCodeValue;
+    if (reason != kAEShutDown && reason != kAERestart && reason != kAEReallyLogOut && reason != kAELogOut) {
+        return NSTerminateCancel;
+    }
+    // Let the filesystem finish pending writes. Never force an eject.
+    if (self.loggingOut) return NSTerminateLater;
+    self.loggingOut = YES;
+    char *raw = driveMenu();
+    NSDictionary *list = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:nil];
+    free(raw);
+    for (NSDictionary *d in list[@"Drives"]) {
+        if ([d[@"Mounted"] boolValue] && [self.gate beginLink]) driveAction((char *)[d[@"ID"] UTF8String],"eject");
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if (!self.loggingOut) return;
+        self.loggingOut = NO;
+        [NSApp replyToApplicationShouldTerminate:NO];
+    });
+    return NSTerminateLater;
 }
 - (void)dismissWelcome:(id)sender {
     [self.welcome.window orderOut:nil];
@@ -133,8 +307,12 @@ void finishLink(void) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
 #ifdef OPENDRIVE_SPARKLE
     self.updates = [[ODUpdates alloc] init];
+    self.updates.addDrives = ^(NSMenu *menu) {
+        [(DriveDelegate *)NSApp.delegate addDriveItems:menu];
+    };
     [self.updates startWithGate:self.gate];
 #endif
+    restoreDrives();
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     BOOL alreadyLaunched = [prefs boolForKey:@"OpenDriveHasLaunched"];
     [prefs setBool:YES forKey:@"OpenDriveHasLaunched"];
@@ -142,7 +320,7 @@ void finishLink(void) {
     // A modal welcome would block incoming links until the user clicks OK.
     self.welcome = [[NSAlert alloc] init];
     self.welcome.messageText = @"OpenDrive is ready";
-    self.welcome.informativeText = @"Click Open in Finder in your web console. Eject your drive under Locations when you’re done. Use the drive icon in the menu bar to manage updates.";
+    self.welcome.informativeText = @"Choose Mount drive in the web app. Turn on Reconnect at login to keep your drive in Finder after a restart. Use the drive icon in the menu bar to open or eject a drive.";
     NSButton *done = [self.welcome addButtonWithTitle:@"OK"];
     done.target = self;
     done.action = @selector(dismissWelcome:);

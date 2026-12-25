@@ -29,6 +29,7 @@ function platform(): OS {
 export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: FinderGuideProps) {
   const [os, setOS] = useState<OS>(platform);
   const [selected, setSelected] = useState(activeDrive?.id);
+  const [remember, setRemember] = useState(false);
   const [readOnly, setReadOnly] = useState(viewOnly);
   const drive = drives.find((d) => d.id === selected) || activeDrive || drives[0];
   const read = viewOnly || readOnly;
@@ -50,7 +51,7 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
           {(Object.keys(platforms) as OS[]).map((id) => {
             const { icon: Icon, name } = platforms[id];
             return (
-              <button type="button" key={id} aria-pressed={os === id}
+              <button type="button" key={id} aria-label={name} aria-pressed={os === id}
                 className={os === id ? "active" : ""} onClick={() => { finder.reset(); setOS(id); }}>
                 <Icon size={16} />{name}
               </button>
@@ -63,7 +64,7 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
           <label className="field">
             <span>Drive</span>
             <select value={drive?.id ?? ""} disabled={!drives.length}
-              onChange={(event) => { finder.reset(); setSelected(event.target.value); }}>
+              onChange={(event) => { finder.reset(); setRemember(false); setSelected(event.target.value); }}>
               {!drives.length && <option value="">No drives available</option>}
               {drives.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
@@ -74,7 +75,7 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
               {[false, true].map((mode) => (
                 <button type="button" key={String(mode)} disabled={!mode && viewOnly}
                   className={read === mode ? "active" : ""} aria-pressed={read === mode}
-                  onClick={() => { finder.reset(); setReadOnly(mode); }}>
+                  onClick={() => { finder.reset(); setRemember(false); setReadOnly(mode); }}>
                   {mode ? "View only" : "Read & edit"}
                 </button>
               ))}
@@ -83,6 +84,14 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
         </div>
         {os === "mac" ? (
           <>
+            <label className="mount-remember">
+              <input type="checkbox" checked={remember} disabled={waiting}
+                onChange={event => { finder.reset(); setRemember(event.target.checked); }} />
+              <strong>Reconnect at login on this Mac</strong>
+            </label>
+            <p className="muted">{remember
+              ? "On a private Mac, OpenDrive can save access to this drive in Keychain. Access lasts until you forget the drive or revoke the pass. Requires Mac app 1.2 or later."
+              : "This connection ends when you eject the drive or after 12 hours. Leave this off on a shared Mac."}</p>
             <div className="mount-action">
               <div className="mount-drive">
                 <IconHardDrive size={24} />
@@ -92,7 +101,7 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
                 </div>
               </div>
               <button type="button" className="btn btn-primary btn-md" disabled={!drive || waiting}
-                onClick={() => void finder.open(drive.id, read)}>
+                onClick={() => void finder.open(drive.id, read, remember)}>
                 <LogoFinder size={19} />
                 {waiting ? "Opening…" : "Open in Finder"}
               </button>
@@ -102,7 +111,7 @@ export function FinderGuide({ drives, activeDrive, api, finder, viewOnly }: Find
                 {launch.stage === "done" && <IconCheck size={16} />}{launch.message}
               </p>
             )}
-            <p className="muted">The Mac app runs in the background. Eject the drive to disconnect, or reconnect after 12 hours.</p>
+            <p className="muted">Use the drive icon in your Mac’s menu bar to open the web app, reconnect a saved drive, or check for updates.</p>
           </>
         ) : drive && <ManualMount os={os} drive={drive} readOnly={read} api={api} />}
       </section>

@@ -8,7 +8,17 @@ Sign in to the HTTPS web console with a passkey, recovery card, or workspace key
 
 The drive opens under **Locations**. Eject it there to disconnect. If your Mac hides network volumes, use **Go → Computer** in Finder. Opening an already mounted drive reuses it. Eject before switching access modes.
 
-Each single-use link expires after two minutes. The app exchanges it for a drive-scoped pass that lasts up to 12 hours and follows the workspace's sandbox file protections. The workspace key stays in the console. On eject the app asks the server to revoke the pass. Click **Open in Finder** again to reconnect. The CLI remains optional.
+Each link works once and expires after two minutes. By default the app gets a temporary pass for one drive. It lasts up to 12 hours and ends on eject. The workspace key stays in the console. The CLI is optional.
+
+### Reconnect after restarting your Mac
+
+On your own Mac, install OpenDrive 1.2 or later. In the web app, choose **Mount drive**, select a drive and its access level, then turn on **Reconnect at login on this Mac**. Click **Open in Finder**. Repeat for each drive. Eject a temporary mount first if you want to save it. Leave the box off on shared Macs.
+
+The app saves a separate pass for each drive in your login Keychain. It starts at login and restores those drives under **Locations** without opening extra windows. If Wi-Fi is still connecting, it tries again. If macOS needs approval, allow OpenDrive in **System Settings → General → Login Items**.
+
+Use the drive icon in the menu bar to open the web app or a connected drive. **Eject** disconnects until you choose **Reconnect** or the app starts again. **Open at Login** controls whether the app starts when you sign in to your Mac. Turning it off keeps your saved drives available when you start the app yourself.
+
+To stop saving a drive, eject it and choose **Forget** in the menu. You can also revoke the **Finder · Saved Mac** pass in the web app. A saved pass lasts until revoked. Signing out of the web app leaves it active. Losing access to the drive or revoking its issuing key also stops the pass from working.
 
 ### Folders and subfolders
 
@@ -106,7 +116,7 @@ opendrive.exe unmount O:
 # Start companion status popover (http://127.0.0.1:47890) with background sync & offline write queue
 opendrive tray --drive default --at ~/OpenDrive/Shared --open
 
-# Auto-mount and launch on login (writes macOS LaunchAgent, Windows Startup .bat, or Linux .desktop)
+# Start the queue companion at login. Use the Mac app above to mount a drive at login.
 opendrive tray install-autostart --drive default --at ~/OpenDrive/Shared
 ```
 

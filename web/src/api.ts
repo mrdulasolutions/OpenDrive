@@ -569,9 +569,9 @@ export class OpenDriveApi {
     return this.request<{ service: string; version: string; bootstrapped: boolean }>("/v1/status");
   }
 
-  requestFinder(driveId: string, readOnly: boolean, signal: AbortSignal) {
-    return this.request<{ id: string; ticket: string }>("/v1/finder", {
-      method: "POST", signal, body: JSON.stringify({ drive_id: driveId, read_only: readOnly }),
+  requestFinder(driveId: string, readOnly: boolean, signal: AbortSignal, remember = false) {
+    return this.request<{ id: string; ticket: string; remember?: boolean }>("/v1/finder", {
+      method: "POST", signal, body: JSON.stringify({ drive_id: driveId, read_only: readOnly, remember }),
     });
   }
 

@@ -13,6 +13,9 @@ int main(void) {
         [driver setGate:gate];
         __block int installs = 0;
         dispatch_block_t install = ^{ installs++; };
+        assert([driver updater:nil willInstallUpdateOnQuit:nil immediateInstallationBlock:install]);
+        [driver updater:nil didAbortWithError:nil];
+        assert(!gate.pending && !gate.restarting);
         assert([gate beginLink] && [gate beginLink]);
         assert([driver updater:nil willInstallUpdateOnQuit:nil immediateInstallationBlock:install]);
         assert(gate.pending && installs == 0);

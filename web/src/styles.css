@@ -1288,6 +1288,9 @@ input:focus, select:focus {
 .mount-fields label { min-width: 0; }
 .mount-fields select { min-height: 38px; }
 .mount-page .mount-card { gap: 1.2rem; }
+.mount-remember { display: flex; align-items: center; gap: .55rem; cursor: pointer; font-size: .9rem; }
+.mount-remember input { width: 1rem; height: 1rem; cursor: pointer; accent-color: var(--accent); }
+.mount-remember + .muted { margin-top: -.65rem; }
 .mount-card details summary { cursor: pointer; }
 .mount-action {
   padding-top: 1.25rem;

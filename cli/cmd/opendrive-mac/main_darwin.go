@@ -1,16 +1,18 @@
 //go:build darwin && cgo
 
 // OpenDrive for Mac. AppKit owns the main thread. Each NFS volume runs in
-// its own goroutine until it is ejected, with no terminal or login item.
+// its own goroutine until it is ejected, without a terminal.
 package main
 
 /*
 #cgo CFLAGS: -fblocks -Wno-deprecated-declarations
 #cgo sparkle CFLAGS: -DOPENDRIVE_SPARKLE=1
-#cgo LDFLAGS: -framework Cocoa -framework CoreServices
+#cgo LDFLAGS: -framework Cocoa -framework CoreServices -framework Security -framework ServiceManagement
 #include <stdlib.h>
 void runApp(void);
 void finishLink(void);
+void pinVolume(const char *);
+int enableLogin(void);
 int openVolume(const char *);
 int confirmServer(const char *);
 void showError(const char *);
@@ -42,7 +44,7 @@ import (
 )
 
 func init() { runtime.LockOSThread() }
-func main() { C.runApp() }
+func main() { loadDrives(); C.runApp() }
 
 var trustedOrigin string // Optional distribution-specific HTTPS origin.
 var setup sync.Mutex
@@ -50,13 +52,14 @@ var validTicket = regexp.MustCompile("^[0-9a-f-]{72}$")
 var validID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,96}$")
 
 type grant struct {
-	ID      string    `json:"id"`
-	DriveID string    `json:"drive_id"`
-	Slug    string    `json:"slug"`
-	Name    string    `json:"name"`
-	Access  string    `json:"access"`
-	Token   string    `json:"token"`
-	Expires time.Time `json:"expires_at"`
+	Remember bool      `json:"remember"`
+	ID       string    `json:"id"`
+	DriveID  string    `json:"drive_id"`
+	Slug     string    `json:"slug"`
+	Name     string    `json:"name"`
+	Access   string    `json:"access"`
+	Token    string    `json:"token"`
+	Expires  time.Time `json:"expires_at"`
 }
 
 func parseLink(link string) (string, string, error) {
@@ -90,6 +93,9 @@ func openLink(raw *C.char) {
 	}()
 }
 
+var errUnavailable = errors.New("The workspace could not be reached. Check your connection and try again.")
+var errRevoked = errors.New("Access has ended. Forget this drive, then use Mount drive in the web app to reconnect.")
+
 func post(origin, path, token string, body any, result any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -106,9 +112,15 @@ func post(origin, path, token string, body any, result any) error {
 	httpClient := &http.Client{Timeout: 15 * time.Second, CheckRedirect: rejectRedirect}
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return errors.New("The workspace could not be reached. Check your connection and try again.")
+		return errUnavailable
 	}
 	defer res.Body.Close()
+	if res.StatusCode >= 500 || res.StatusCode == 429 {
+		return errUnavailable
+	}
+	if res.StatusCode == 401 || res.StatusCode == 403 || (res.StatusCode == 410 && path != "claim") {
+		return errRevoked
+	}
 	if res.StatusCode != 200 {
 		return errors.New("The connection link expired or was already used. Click Open in Finder again.")
 	}
@@ -159,6 +171,12 @@ func volumeAt(path string) (*unix.Statfs_t, error) {
 	return nil, nil
 }
 
+var pinLocation = func(path string) {
+	p := C.CString(path)
+	defer C.free(unsafe.Pointer(p))
+	C.pinVolume(p)
+}
+
 func reveal(path string) error {
 	p := C.CString(path)
 	defer C.free(unsafe.Pointer(p))
@@ -187,8 +205,18 @@ func connect(link string) error {
 	if !validID.MatchString(g.DriveID) || !validID.MatchString(g.ID) || !strings.HasPrefix(g.Token, "od_sbx_") || (g.Access != "read" && g.Access != "read_write") || time.Until(g.Expires) < time.Minute {
 		return errors.New("The workspace returned an invalid drive authorization.")
 	}
+	return mountDrive(origin, g, false, false)
+}
+
+// Restores reuse only the drive credential that was saved in Keychain.
+// A new link still has a short setup window and its own result to report.
+func mountDrive(origin string, g grant, restored, quiet bool) error {
+	saved := restored
 	reported, retired := false, false
 	report := func(state string) {
+		if restored {
+			return
+		}
 		reported = true
 		err := post(origin, g.ID+"/result", g.Token, map[string]string{"state": state}, nil)
 		retired = err == nil && state != "mounted" && state != "connected"
@@ -199,7 +227,7 @@ func connect(link string) error {
 		if !reported {
 			report("failed")
 		}
-		if !retired {
+		if !retired && !saved {
 			_ = post(origin, g.ID+"/close", g.Token, struct{}{}, nil)
 		}
 	}()
@@ -231,6 +259,9 @@ func connect(link string) error {
 		for _, r := range records {
 			if strings.EqualFold(r.MountPath, target) && r.BaseURL == origin && (r.Drive == g.DriveID || r.Drive == g.Slug) && r.ReadOnly == readOnly &&
 				unix.ByteSliceToString(volume.Mntfromname[:]) == "127.0.0.1:/" && (volume.Flags&unix.MNT_RDONLY != 0) == readOnly {
+				if restored {
+					return errors.New("This volume is already connected. Eject it before reconnecting.")
+				}
 				if err := reveal(target); err != nil {
 					return err
 				}
@@ -253,21 +284,53 @@ func connect(link string) error {
 	api.CFAccessClientID, api.CFAccessClientSecret = "", ""
 	api.HTTP.CheckRedirect = rejectRedirect
 	detached := make(chan struct{})
-	ctx, cancel := context.WithDeadline(context.Background(), g.Expires.Add(-30*time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var deadline *time.Timer
+	if !restored {
+		deadline = time.AfterFunc(time.Until(g.Expires.Add(-30*time.Second)), cancel)
+		defer deadline.Stop()
+	}
+	defer disconnected(g.ID)
 	return mount.Run(ctx, api, mount.Options{DriveID: g.DriveID, MountPath: target, ReadOnly: readOnly, CacheBytes: 10 << 30, Detached: detached,
 		Mounted: func(path string) {
 			locked = false
 			setup.Unlock()
 			go watchVolume(ctx, path, detached)
-			if err := reveal(path); err != nil {
-				report("connected")
-				msg := C.CString(err.Error())
-				defer C.free(unsafe.Pointer(msg))
-				C.showError(msg)
+			connected(origin, g, path)
+			if quiet {
+				pinLocation(path)
 				return
 			}
-			report("mounted")
+			openErr := reveal(path)
+			if restored {
+				if openErr != nil {
+					displayError(openErr)
+				}
+				return
+			}
+			if g.Remember {
+				err := saveAtLogin(origin, g, func() error {
+					if C.enableLogin() == 0 {
+						return errors.New("Allow OpenDrive in System Settings → General → Login Items, then eject and try again.")
+					}
+					return post(origin, g.ID+"/result", g.Token, map[string]string{"state": "saved"}, nil)
+				})
+				if err == nil {
+					deadline.Stop()
+					saved, reported = true, true
+				} else {
+					report("connected")
+					displayError(fmt.Errorf("This connection is temporary. %w", err))
+				}
+			} else if openErr != nil {
+				report("connected")
+			} else {
+				report("mounted")
+			}
+			if openErr != nil {
+				displayError(openErr)
+			}
 		},
 	})
 }
