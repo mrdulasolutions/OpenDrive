@@ -179,6 +179,7 @@ async function verifyShareCredentials(
 
 authedShareRoutes.get("/drives/:driveId/shares", async (c) => {
   const auth = c.get("auth");
+  if (auth.tokenType !== "api_key" || !canWrite(auth)) return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {

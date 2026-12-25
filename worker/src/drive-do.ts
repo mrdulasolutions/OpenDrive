@@ -358,25 +358,33 @@ export class DriveCoordinator extends DurableObject<Env> {
     });
   }
 
-  // Hibernating sockets may outlive their login. Recheck passkey sessions on
-  // both reads and writes. A fan-out needs at most one D1 query, even with
-  // multiple open tabs. API key and mount sockets retain their existing flow.
-  private async activeSockets(sockets: WebSocket[]): Promise<WebSocket[]> {
-    const hashes = sockets.map((ws) => ws.deserializeAttachment()?.sessionHash as string | undefined);
-    const sessions = [...new Set(hashes.filter(Boolean))];
-    if (!sessions.length) return sockets;
+  // Authorize current identities in one query per fan-out. An ACL change
+  // switches clients to the filtered journal. No live payload goes to an
+  // expired session, revoked key or socket from an older Worker version.
+  private async activeSockets(sockets: WebSocket[]) {
+    type Identity = { driveId: string; keyId: string; sessionHash: string | null };
+    const identities = sockets.map((ws) => ws.deserializeAttachment() as Identity | null);
+    if (!sockets.length) return [];
     const rows = await this.env.DB.prepare(
-      `SELECT s.session_hash FROM browser_sessions s
-       JOIN passkeys p ON p.id=s.passkey_id JOIN api_keys k ON k.id=p.key_id
-       WHERE s.session_hash IN (SELECT value FROM json_each(?))
-         AND s.expires_at>? AND k.revoked_at IS NULL`
-    ).bind(JSON.stringify(sessions), Date.now()).all<{session_hash: string}>();
-    const valid = new Set(rows.results.map((row) => row.session_hash));
-    return sockets.filter((ws, i) => {
-      const hash = hashes[i];
-      if (!hash || valid.has(hash)) return true;
-      try { ws.close(4001, "Sign in again"); } catch { /* Already closed. */ }
-      return false;
+      `SELECT j.key AS idx,k.name,k.role,
+         EXISTS(SELECT 1 FROM folder_acls WHERE drive_id=d.id) AS filtered
+       FROM json_each(?) j
+       JOIN api_keys k ON k.id=json_extract(j.value,'$.keyId') AND k.revoked_at IS NULL
+       JOIN drives d ON d.id=json_extract(j.value,'$.driveId') AND d.workspace_id=k.workspace_id
+       WHERE json_extract(j.value,'$.sessionHash') IS NULL OR EXISTS (
+         SELECT 1 FROM browser_sessions s JOIN passkeys p ON p.id=s.passkey_id
+         WHERE s.session_hash=json_extract(j.value,'$.sessionHash') AND s.expires_at>? AND p.key_id=k.id
+       )`
+    ).bind(JSON.stringify(identities), Date.now()).all<{idx: number; name: string; role: string; filtered: number}>();
+    const valid = new Map(rows.results.map((row) => [row.idx, row]));
+    return sockets.flatMap((ws, i) => {
+      const row = valid.get(i);
+      if (row && !row.filtered) return [{ws, actor: "key:" + row.name, writable: row.role !== "read"}];
+      try {
+        if (row || !identities[i]?.keyId) ws.close(4002, "Use the event journal");
+        else ws.close(4001, "Sign in again");
+      } catch { /* Already closed. */ }
+      return [];
     });
   }
 
@@ -385,7 +393,7 @@ export class DriveCoordinator extends DurableObject<Env> {
     const receivers = this.ctx.getWebSockets().filter((ws) => ws !== exclude);
     // A temporary D1 error must neither leak a broadcast nor fail a committed write.
     const active = await this.activeSockets(receivers).catch(() => []);
-    for (const ws of active) {
+    for (const {ws} of active) {
       try {
         ws.send(serialized);
       } catch {
@@ -1134,6 +1142,12 @@ export class DriveCoordinator extends DurableObject<Env> {
   // Inline @agent Comment Threads
   // -------------------------------------------------------------------------
 
+  async commentPath(threadId: string): Promise<string | null> {
+    return this.ctx.storage.sql.exec<{ path: string }>(
+      "SELECT path FROM comment_threads WHERE id=?", threadId
+    ).toArray()[0]?.path ?? null;
+  }
+
   async listComments(path?: string): Promise<CommentThreadDTO[]> {
     const rows = path
       ? this.ctx.storage.sql
@@ -1558,13 +1572,13 @@ export class DriveCoordinator extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server);
-    const sessionHash = request.headers.get("X-OpenDrive-Session-Hash");
-    if (sessionHash) server.serializeAttachment({ sessionHash });
+    server.serializeAttachment(JSON.parse(request.headers.get("X-OpenDrive-Identity")!));
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!(await this.activeSockets([ws])).length) return;
+    const [identity] = await this.activeSockets([ws]);
+    if (!identity) return;
     if (typeof message !== "string") return;
     if (message === "ping") {
       ws.send("pong");
@@ -1582,7 +1596,7 @@ export class DriveCoordinator extends DurableObject<Env> {
 
     if (parsed.type === "presence") {
       await this.updatePresence({
-        actor: typeof parsed.actor === "string" ? parsed.actor : "anonymous",
+        actor: identity.actor,
         path: typeof parsed.path === "string" ? parsed.path : "",
         line: typeof parsed.line === "number" ? parsed.line : 1,
         status: typeof parsed.status === "string" ? parsed.status : "active",
@@ -1591,12 +1605,12 @@ export class DriveCoordinator extends DurableObject<Env> {
       return;
     }
 
-    if (parsed.type === "doc.sync") {
+    if (parsed.type === "doc.sync" && identity.writable) {
       await this.broadcastJson(
         {
           type: "doc.sync",
           path: typeof parsed.path === "string" ? parsed.path : "",
-          actor: typeof parsed.actor === "string" ? parsed.actor : "anonymous",
+          actor: identity.actor,
           content: typeof parsed.content === "string" ? parsed.content : undefined,
           cursor: parsed.cursor ?? null,
           revision: typeof parsed.revision === "number" ? parsed.revision : undefined,

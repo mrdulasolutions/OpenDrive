@@ -520,7 +520,7 @@ export class OpenDriveApi {
     const res = await fetch(`${this.baseUrl}${path}`, { ...init, headers });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
-      if (res.status === 401 && this.isPasskeySession) {
+      if (res.status === 401 && this.token && data.error === "unauthorized") {
         window.dispatchEvent(new CustomEvent("opendrive:expired", { detail: this.token }));
       }
       throw new ApiError(res.status, data);
@@ -662,7 +662,7 @@ export class OpenDriveApi {
 
   createOrWriteFile(
     driveId: string,
-    body: { path: string; content: string; expected_revision?: number; summary?: string }
+    body: { path: string; content: string; expected_revision?: number; summary?: string; create_only?: boolean }
   ) {
     return this.request<{ file: FileEntry; merged: boolean; merged_from_revision?: number }>(
       `/v1/drives/${driveId}/files`,
@@ -774,8 +774,18 @@ export class OpenDriveApi {
     }
   }
 
-  downloadUrl(driveId: string, docId: string): string {
-    return `${this.baseUrl}/v1/drives/${driveId}/files/${encodeURIComponent(docId)}/content?raw=1&token=${encodeURIComponent(this.token)}`;
+  async downloadFile(driveId: string, file: FileEntry) {
+    const { path, ticket } = await this.request<{path: string; ticket: string}>(
+      "/v1/drives/" + encodeURIComponent(driveId) + "/browser-ticket",
+      { method: "POST", body: JSON.stringify({kind: "download", document_id: file.document_id}) }
+    );
+    const link = document.createElement("a");
+    link.href = this.baseUrl + path + "?raw=1&ticket=" + encodeURIComponent(ticket);
+    link.download = file.filename;
+    link.referrerPolicy = "no-referrer";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   updateFile(
@@ -879,10 +889,14 @@ export class OpenDriveApi {
     );
   }
 
-  wsEventsUrl(driveId: string): string {
+  async wsEventsUrl(driveId: string) {
+    const result = await this.request<{poll: true} | {path: string; ticket: string}>(
+      "/v1/drives/" + encodeURIComponent(driveId) + "/browser-ticket",
+      { method: "POST", body: JSON.stringify({kind: "events"}) }
+    );
+    if ("poll" in result) return null;
     const origin = this.baseUrl || window.location.origin;
-    const wsOrigin = origin.replace(/^http/, "ws");
-    return `${wsOrigin}/v1/drives/${driveId}/events?token=${encodeURIComponent(this.token)}`;
+    return origin.replace(/^http/, "ws") + result.path + "?ticket=" + encodeURIComponent(result.ticket);
   }
 
   getBranding() {
@@ -1685,33 +1699,28 @@ export class OpenDriveApi {
   }
 
   async fuzzyFindFiles(driveId: string, query: string, limit = 20) {
-    const qs = new URLSearchParams({ q: query, limit: String(limit) });
-    const res = await this.request<{
-      hits?: FuzzyFileHit[];
-      matches?: FuzzyFileHit[];
-      files?: FuzzyFileHit[];
-    }>(`/v1/drives/${encodeURIComponent(driveId)}/files/fuzzy?${qs}`);
-    return { hits: res.hits ?? res.matches ?? res.files ?? [] };
+    const res = await this.request<{ files: FuzzyFileHit[] }>(
+      `/v1/drives/${encodeURIComponent(driveId)}/find-files`,
+      { method: "POST", body: JSON.stringify({query, limit}) }
+    );
+    return { hits: res.files };
   }
 
-  multiGrep(
-    driveId: string,
-    body: { patterns: string[]; glob?: string; regex?: boolean; limit?: number }
-  ) {
+  multiGrep(driveId: string, body: { queries: string[]; path_glob?: string; limit?: number }) {
     return this.request<{
-      results: Record<string, GrepMatch[]>;
-      total_matches?: number;
-      files_scanned?: number;
-    }>(`/v1/drives/${encodeURIComponent(driveId)}/files/multi-grep`, {
-      method: "POST",
-      body: JSON.stringify(body),
+      matches: Array<GrepMatch & {matched_query: string}>;
+      files_searched: number;
+      truncated: boolean;
+    }>(`/v1/drives/${encodeURIComponent(driveId)}/multi-grep`, {
+      method: "POST", body: JSON.stringify(body),
     });
   }
 
-  getFileOutline(driveId: string, docId: string) {
-    return this.request<FileOutlineResult>(
-      `/v1/drives/${encodeURIComponent(driveId)}/files/${encodeURIComponent(docId)}/outline`
-    );
+  async getFileOutline(driveId: string, docId: string): Promise<FileOutlineResult> {
+    const result = await this.request<{
+      document_id: string; path: string; outline: Omit<FileOutlineResult, "document_id" | "path">;
+    }>(`/v1/drives/${encodeURIComponent(driveId)}/files/${encodeURIComponent(docId)}/outline`);
+    return { document_id: result.document_id, path: result.path, ...result.outline };
   }
 
   // --- Multiplayer Presence ---

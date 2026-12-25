@@ -60,6 +60,7 @@ publicAdminRoutes.post("/bootstrap", async (c) => {
   const wsName = (body.workspace_name || "Main Workspace").trim();
   const driveName = (body.drive_name || "Shared").trim();
   const keyName = (body.key_name || "bootstrap-admin").trim();
+  if (/^user:/i.test(keyName)) return c.json({ error: "reserved_key_name" }, 400);
 
   const { token, displayPrefix } = generateSecretToken("od_key");
   const keyHash = await sha256Hex(token);

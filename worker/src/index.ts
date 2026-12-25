@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { authenticateRequest, extractBearerToken } from "./auth";
 import { publicPasskeys, accountPasskeys, browserSession } from "./routes/passkeys";
 import { DriveCoordinator } from "./drive-do";
+import { issueBrowserTicket, redeemBrowserTicket } from "./routes/tickets";
 import { registerMcpEndpoint } from "./mcp";
 import { authenticateZeroTrust } from "./network-auth";
 import { authedAdminRoutes, publicAdminRoutes } from "./routes/admin";
@@ -53,6 +54,9 @@ app.use("*", async (c, next) => {
   const requestId = crypto.randomUUID().slice(0, 12);
   c.set("requestId", requestId);
   await next();
+  if ((c.req.path.startsWith("/v1/") || c.req.path.startsWith("/s/") || c.req.path === "/mcp") && c.res.status !== 101) {
+    c.res.headers.set("Cache-Control", "private, no-store");
+  }
   c.res.headers.set("X-Content-Type-Options", "nosniff");
   c.res.headers.set("Referrer-Policy", "no-referrer");
   c.res.headers.set("X-Frame-Options", "DENY");
@@ -61,7 +65,7 @@ app.use("*", async (c, next) => {
     JSON.stringify({
       request_id: requestId,
       method: c.req.method,
-      path: c.req.path.replace(/^\/v1\/auth\/passkeys\/[^/]+$/, "/v1/auth/passkeys/:id"),
+      path: c.req.routePath,
       status: c.res.status,
       duration_ms: durationMs,
     })
@@ -76,13 +80,13 @@ app.onError((err, c) => {
     JSON.stringify({
       request_id: c.get("requestId"),
       message: "unhandled error",
-      error: err instanceof Error ? err.message : String(err),
+      type: err instanceof Error ? err.name : "Error",
     })
   );
   return c.json(
     {
       error: "internal_error",
-      message: err instanceof Error ? err.message : "Internal Server Error",
+      message: "Internal server error. Reference " + c.get("requestId"),
     },
     500
   );
@@ -118,10 +122,11 @@ registerMcpEndpoint(app);
 // Authentication guard for all other /v1/* routes (API key, sandbox token, Cloudflare Access, or Tailscale)
 app.use("/v1/*", async (c, next) => {
   const marker = extractBearerToken(c.req.raw);
-  const auth = marker?.startsWith("od_session_")
-    ? await browserSession(c, marker)
-    : (await authenticateRequest(c.req.raw, c.env.DB)) ||
-      (await authenticateZeroTrust(c.req.raw, c.env.DB));
+  const ticket = c.req.query("ticket");
+  const auth = ticket ? await redeemBrowserTicket(c, ticket)
+    : marker?.startsWith("od_session_") ? await browserSession(c, marker)
+    : marker ? await authenticateRequest(c.req.raw, c.env.DB)
+    : await authenticateZeroTrust(c.req.raw, c.env.DB);
   if (!auth) {
     return c.json(
       {
@@ -131,7 +136,6 @@ app.use("/v1/*", async (c, next) => {
       401
     );
   }
-  if (auth.sessionHash && !c.req.header("Upgrade")) c.header("Cache-Control", "private, no-store");
   c.set("auth", auth);
   await next();
 });
@@ -146,6 +150,7 @@ app.route("/v1", memberRoutes);
 app.route("/v1", networkRoutes);
 app.route("/v1", tokenRoutes);
 app.route("/v1/artifacts", artifactRoutes);
+app.post("/v1/drives/:driveId/browser-ticket", issueBrowserTicket);
 app.route("/v1/drives", driveRoutes);
 app.route("/v1/drives/:driveId", speedRoutes);
 app.route("/v1/drives/:driveId/files", fileRoutes);
@@ -153,6 +158,9 @@ app.route("/v1/drives/:driveId/uploads", uploadRoutes);
 
 // Fallback: serve React Web Console via Workers Static Assets
 app.all("*", async (c) => {
+  if (c.req.path.startsWith("/v1/") || c.req.path.startsWith("/s/")) {
+    return c.json({ error: "not_found", message: "Route not found." }, 404);
+  }
   if (c.env.ASSETS) {
     return c.env.ASSETS.fetch(c.req.raw);
   }

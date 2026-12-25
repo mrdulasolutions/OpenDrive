@@ -86,11 +86,6 @@ export function extractBearerToken(request: Request): string | null {
   if (apiKeyHeader && apiKeyHeader.trim()) {
     return apiKeyHeader.trim();
   }
-  const url = new URL(request.url);
-  const qsToken = url.searchParams.get("token");
-  if (qsToken && qsToken.trim()) {
-    return qsToken.trim();
-  }
   return null;
 }
 
@@ -101,16 +96,23 @@ export async function authenticateRequest(
   const rawToken = extractBearerToken(request);
   if (!rawToken) return null;
 
-  const hash = await sha256Hex(rawToken);
-  const nowIso = new Date().toISOString();
+  return lookupCredential(db, { hash: await sha256Hex(rawToken) }, rawToken.startsWith("od_sbx_"));
+}
 
-  if (rawToken.startsWith("od_sbx_")) {
+// The ID lookup is only for a ticket already verified and consumed by the server.
+export async function lookupCredential(
+  db: D1Database, lookup: { hash: string } | { id: string }, sandbox: boolean
+): Promise<AuthContext | null> {
+  const nowIso = new Date().toISOString();
+  const byHash = "hash" in lookup;
+  const value = byHash ? lookup.hash : lookup.id;
+  if (sandbox) {
     const row = await db
       .prepare(
         `SELECT id, workspace_id, drive_id, folder_prefix, name, token_hash, access, expires_at, revoked_at
-         FROM sandbox_tokens WHERE token_hash = ?`
+         FROM sandbox_tokens WHERE ${byHash ? "token_hash" : "id"} = ?`
       )
-      .bind(hash)
+      .bind(value)
       .first<{
         id: string;
         workspace_id: string;
@@ -123,7 +125,7 @@ export async function authenticateRequest(
         revoked_at: string | null;
       }>();
 
-    if (!row || !constantTimeEqualHex(row.token_hash, hash)) return null;
+    if (!row || (byHash && !constantTimeEqualHex(row.token_hash, value))) return null;
     if (row.revoked_at) return null;
     if (Date.parse(row.expires_at) <= Date.now()) return null;
 
@@ -148,9 +150,9 @@ export async function authenticateRequest(
   const keyRow = await db
     .prepare(
       `SELECT id, workspace_id, name, key_hash, role, revoked_at
-       FROM api_keys WHERE key_hash = ?`
+       FROM api_keys WHERE ${byHash ? "key_hash" : "id"} = ?`
     )
-    .bind(hash)
+    .bind(value)
     .first<{
       id: string;
       workspace_id: string;
@@ -160,7 +162,7 @@ export async function authenticateRequest(
       revoked_at: string | null;
     }>();
 
-  if (!keyRow || !constantTimeEqualHex(keyRow.key_hash, hash)) return null;
+  if (!keyRow || (byHash && !constantTimeEqualHex(keyRow.key_hash, value))) return null;
   if (keyRow.revoked_at) return null;
 
   await db

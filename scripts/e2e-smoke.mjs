@@ -108,10 +108,10 @@ async function run() {
     assert(mdView.status === 200 && mdView.json?.markdown?.includes("| service | p99_ms | status |"), `csv markdown view failed: ${mdView.text}`);
 
     const outline = await req("GET", `/v1/drives/${driveId}/files/${specDocId}/outline`);
-    assert(outline.status === 200 && outline.json?.symbols?.length >= 2, `outline failed: ${outline.text}`);
+    assert(outline.status === 200 && outline.json?.outline?.symbols?.length >= 2, `outline failed: ${outline.text}`);
   });
 
-  await step("Fuzzy-Resilient Edit + Visual Diff + 3-Way Merge", async () => {
+  await step("Fuzzy-Resilient Edit + Visual Diff", async () => {
     // Slightly shifted whitespace edit heals cleanly via fuzzyReplaceText
     const e1 = await req("POST", `/v1/drives/${driveId}/files/${specDocId}/edit`, {
       old_text: "  Customers get a 30-day full refund.",
@@ -133,7 +133,7 @@ async function run() {
     assert(orient.status === 200 && Array.isArray(orient.json?.hot_files), `orient failed: ${orient.text}`);
 
     const find = await req("POST", `/v1/drives/${driveId}/find-files`, { query: "rfndPol" });
-    assert(find.status === 200 && find.json?.hits?.some((h) => h.path === "policies/refund-policy.md"), `fuzzy find failed: ${find.text}`);
+    assert(find.status === 200 && find.json?.files?.some((h) => h.path === "policies/refund-policy.md"), `fuzzy find failed: ${find.text}`);
 
     const mg = await req("POST", `/v1/drives/${driveId}/multi-grep`, {
       queries: ["30-day", "p99_ms"],
@@ -228,7 +228,7 @@ async function run() {
 
     const blocked = await req("POST", `/v1/drives/${driveId}/files`, {
       path: "leaked.env",
-      content: "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE123\n",
+      content: "OPENDRIVE_API_KEY=od_key_" + "a".repeat(48) + "\n",
     });
     assert(blocked.status === 422 && blocked.json?.error === "secrets_detected", `expected 422 secrets_detected, got ${blocked.status} ${blocked.text}`);
   });
@@ -303,6 +303,68 @@ async function run() {
     const csv = await req("GET", `/v1/audit-logs/export?format=csv&drive_id=${driveId}`);
     assert(csv.status === 200 && csv.text.includes("actor"), `audit CSV export failed: ${csv.status}`);
   });
+
+  await step("Two MCP writers, stale edits, conflict copies and folder-only review", async () => {
+    async function connect(name, access) {
+      const pass = await req("POST", "/v1/sandbox-tokens", {
+        name, access, drive_id: driveId, folder_prefix: "Handoff", ttl_seconds: 300,
+      });
+      assert(pass.status === 201, "Could not create test pass");
+      return async (tool, args, expectError = false) => {
+        const res = await fetch(BASE + "/mcp", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + pass.json.sandbox_token.token, "Content-Type": "application/json" },
+          body: JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/call",
+            params: {name: tool, arguments: {drive_id: driveId, ...args}}}),
+        });
+        const {result} = await res.json();
+        assert(result?.isError === expectError, "Unexpected result for " + tool);
+        return JSON.parse(result.content[0].text);
+      };
+    }
+    const first = await connect("Draft", "read_write");
+    const next = await connect("Edit", "read_write");
+    const review = await connect("Review", "read");
+    const path = "Handoff/plan.md";
+    const base = "Title\n\nNotes\n\nFriday\n";
+    const {file} = await first("write_file", {path, content: base});
+    const id = {document_id: file.document_id};
+    const draft = await next("read_file", id);
+    assert(draft.revision === 1 && draft.text.includes("Friday"), "Writer handoff failed");
+    const edit = {path, expected_revision: draft.revision};
+    await first("write_file", {...edit, content: base.replace("Title", "Launch")});
+    const merged = await next("write_file", {...edit, content: base.replace("Friday", "Monday")});
+    assert(merged.merged === true, "Non-overlapping edits should merge");
+    const current = await review("read_file", id);
+    assert(current.text.includes("Launch") && current.text.includes("Monday"), "Merge lost an edit");
+    const conflict = await first("write_file", {...edit, content: base.replace("Friday", "Tuesday")}, true);
+    assert(conflict.conflict_path?.startsWith("Handoff/"), "Missing conflict copy");
+    const copy = await review("read_file", {document_id: conflict.conflict_document_id});
+    assert(copy.text.includes("Tuesday"), "Conflict copy did not preserve the proposed change");
+    await review("write_file", {path, content: base}, true);
+    const {files} = await review("list_files", {});
+    assert(files.length >= 2 && files.every((f) => f.path.startsWith("Handoff/")), "Folder scope mismatch");
+  });
+
+  if (!process.env.OPENDRIVE_API_KEY && ["localhost", "127.0.0.1"].includes(new URL(BASE).hostname)) {
+    await step("Local invitation, role update, single redemption and removal", async () => {
+      const invite = await req("POST", "/v1/members/invite", {
+        email: "reviewer@example.org", role: "read_write", send_email: false,
+      });
+      assert(invite.status === 201, "Invite failed");
+      const memberPath = "/v1/members/" + invite.json.member.id;
+      assert((await req("PATCH", memberPath, {role:"read"})).status === 200, "Role change failed");
+      const token = new URL(invite.json.invite_url).searchParams.get("invite");
+      const accepted = await req("POST", "/v1/invites/accept", {token});
+      assert(accepted.json?.api_key?.role === "read", "Invite did not use current role");
+      assert((await req("POST", "/v1/invites/accept", {token})).status === 410, "Invite was reused");
+      assert((await req("DELETE", memberPath)).status === 200, "Member removal failed");
+      const check = await fetch(BASE + "/v1/workspace", {
+        headers: {Authorization: "Bearer " + accepted.json.api_key.secret},
+      });
+      assert(check.status === 401, "Removed member should be signed out");
+    });
+  }
 
   // Cleanup throwaway smoke drive
   await req("DELETE", `/v1/drives/${driveId}`);

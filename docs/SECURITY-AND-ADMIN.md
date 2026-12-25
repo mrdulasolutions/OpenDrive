@@ -8,10 +8,21 @@ OpenDrive includes defense-in-depth security controls designed for teams sharing
   - `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `CODEX.md`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.aider.conf.yml`
   - `.grok/`, `.cursor/`, `.claude/`, `.gemini/`, `.codex/`, `.hermes/`, `.openclaw/`, `.opencode/`, `.github/workflows/`, `.github/copilot-instructions.md`
 
+A folder pass uses the filtered event journal instead of the full live feed. It cannot manage drive snapshots, share links, or the drive-wide blackboard. Drives with folder access rules also use the filtered journal for the web app. The app checks it every five seconds. Live draft sharing is off in that mode.
+
 ## 2. 1-Click Key Rotation & Emergency Lockdown
 - **Rotate any key**: `POST /v1/keys/:id/rotate` revokes the old key and mints a fresh replacement with the same role atomically (and swaps the active browser session if you rotate your own key).
 - **Drive lockdown**: `POST /v1/drives/:id/lockdown` immediately revokes all active temporary passes on a drive.
 - **Workspace emergency lockdown**: `POST /v1/security/lockdown` revokes every API key and temporary pass across the workspace, rotates any Tailscale proxy secret, and issues one brand-new Admin key.
+
+Changing a member’s role updates their personal keys and passkeys. New invitations replace old pending links. Membership changes retire temporary passes issued by that member, including Finder passes. Sign in again and reconnect any drives you still need. Separately issued workspace keys have their own lifetime.
+
+### Browser access
+
+- Use a passkey for daily sign-in. Add or remove passkeys after signing in with your recovery card or workspace key. Protect the card like a password.
+- Sign-out ends the passkey session on the server and clears this browser’s open tabs. A passkey session lasts up to 12 hours, or 30 days if you select **Keep me signed in**. Sign-out leaves a separate Finder mount connected.
+- Send API credentials in the Authorization header. The server no longer accepts a workspace key in a URL. Native downloads and live connections use a single-use ticket that expires in 30 seconds. Reload open consoles after an upgrade.
+- Review your hosting provider’s request logs and retention settings. The Worker logs route names. Hosting or proxy logs may separately record URLs containing private links.
 
 ## 3. Cloudflare Zero Trust (Access) & Tailscale
 Configure under **Settings → Network & Zero Trust** (includes a live **Check my lock** header detector via `GET /v1/network-auth/detect`):
@@ -31,4 +42,4 @@ Configure under **Settings → Policies & ACLs**:
 - **Revision Retention & Quotas**: Cap per-drive `storage_quota_bytes` (`413 quota_exceeded`) and auto-prune revisions older than `retention_days` or beyond `max_revisions` while preserving revisions pinned by `drive_snapshots`.
 - **Signed Folder Webhooks**: `HMAC-SHA256` (`X-OpenDrive-Signature: sha256=...`) with glob path filters and SSRF URL blocking (HTTPS only, blocks localhost/private/metadata IPs).
 - **Audit Log Explorer & Export**: Filter `GET /v1/audit-logs` by actor, action, or drive, and export to CSV or JSON under **Settings → Audit log**.
-- **Expiring Share Links & Upload Dropboxes**: Single-purpose `/s/:token` links with expiration, optional password, email-domain restriction, and max-use cap.
+- **Expiring share links and upload folders** can have a password and a use limit. The optional email field checks the domain someone types. It does not verify mailbox ownership. For sensitive files, invite the person as a member or send a strong link password through a separate channel.

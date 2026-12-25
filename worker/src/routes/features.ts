@@ -9,6 +9,7 @@ import {
 import { compileGlob, InvalidPatternError } from "../glob";
 import {
   checkFolderAcl,
+  filterReadablePaths,
   getDrivePolicy,
   postWriteIndexing,
   pruneRevisions,
@@ -87,6 +88,7 @@ function csvEscape(val: unknown): string {
 
 featureRoutes.get("/drives/:driveId/snapshots", async (c) => {
   const auth = c.get("auth");
+  if (auth.scopedFolderPrefix) return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {
@@ -107,6 +109,7 @@ featureRoutes.get("/drives/:driveId/snapshots", async (c) => {
 
 featureRoutes.post("/drives/:driveId/snapshots", async (c) => {
   const auth = c.get("auth");
+  if (auth.scopedFolderPrefix) return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!canWrite(auth)) {
@@ -385,6 +388,7 @@ featureRoutes.post("/drives/:driveId/snapshots/:snapId/restore", async (c) => {
 
 featureRoutes.delete("/drives/:driveId/snapshots/:snapId", async (c) => {
   const auth = c.get("auth");
+  if (auth.scopedFolderPrefix) return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!canWrite(auth)) {
@@ -426,7 +430,7 @@ featureRoutes.get("/drives/:driveId/leases", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
-  const leases = await stub.listLeases();
+  const leases = await filterReadablePaths(c.env.DB, auth, drive.id, await stub.listLeases());
   return c.json({ leases });
 });
 
@@ -483,6 +487,10 @@ featureRoutes.delete("/drives/:driveId/leases", async (c) => {
     return c.json({ error: "bad_request", message: String(err) }, 400);
   }
 
+  const permission = checkSandboxWriteAllowed(auth, drive.id, path);
+  if (!permission.allowed || !(await checkFolderAcl(c.env.DB, auth, drive.id, path, "write")).allowed) {
+    return c.json({ error: "forbidden" }, 403);
+  }
   const forceRequested = c.req.query("force") === "1" || c.req.query("force") === "true";
   if (forceRequested && !canAdmin(auth)) {
     return c.json({ error: "forbidden", message: "Only admins can force-release another actor's lease." }, 403);
@@ -504,6 +512,7 @@ featureRoutes.delete("/drives/:driveId/leases", async (c) => {
 
 featureRoutes.get("/drives/:driveId/webhooks", async (c) => {
   const auth = c.get("auth");
+  if (auth.tokenType !== "api_key") return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {
@@ -718,6 +727,7 @@ featureRoutes.post("/drives/:driveId/webhooks/:hookId/test", async (c) => {
 
 featureRoutes.get("/drives/:driveId/acls", async (c) => {
   const auth = c.get("auth");
+  if (auth.tokenType !== "api_key") return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {
@@ -843,6 +853,7 @@ featureRoutes.delete("/drives/:driveId/acls/:aclId", async (c) => {
 
 featureRoutes.get("/drives/:driveId/approval-policies", async (c) => {
   const auth = c.get("auth");
+  if (auth.tokenType !== "api_key") return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {
@@ -1391,6 +1402,7 @@ featureRoutes.post("/approvals/:id/reject", async (c) => {
 
 featureRoutes.get("/drives/:driveId/policy", async (c) => {
   const auth = c.get("auth");
+  if (auth.tokenType !== "api_key") return c.json({ error: "forbidden" }, 403);
   const drive = await resolveDrive(c.env.DB, auth.workspaceId, c.req.param("driveId")!);
   if (!drive) return c.json({ error: "not_found", message: "Drive not found." }, 404);
   if (!checkDriveScope(auth, drive.id)) {

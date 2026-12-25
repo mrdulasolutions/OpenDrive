@@ -4,7 +4,7 @@
 
 Click **Deploy to Cloudflare** in the root [README.md](../README.md).
 - Cloudflare forks `mrdulasolutions/OpenDrive` into your GitHub account, connects **Workers Builds** to that fork, and provisions **D1**, **R2**, **Durable Objects**, **Workers Static Assets**, **Email Service**, and **Artifacts** (`namespace: "default"`).
-- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0005`) if they don't exist yet — zero CLI commands required.
+- On the very first request to your deployed Worker, `worker/src/schema-init.ts` automatically creates all D1 tables (`0001`–`0008`) if they don't exist yet — zero CLI commands required.
 - **Prerequisites**:
   1. Enable **R2** once in the Cloudflare Dashboard (includes 10 GB free/month with \$0 egress).
   2. If your account does not yet have Cloudflare Artifacts enabled, remove the 6-line `"artifacts"` block from root `wrangler.jsonc` in your fork — all other features run normally.
@@ -41,6 +41,20 @@ npm run dev
 ```
 
 Open **http://127.0.0.1:8787** in your browser. Local development runs the full Cloudflare stack locally (D1, R2, SQLite Durable Objects, Email stub, and local Artifacts simulator via `remote: false`).
+
+### Check a release locally
+
+Use Node.js 24. These commands run the API and browser tests in separate local databases. They leave your normal development drive alone. The browser uses simulated security keys. No email is sent.
+
+```bash
+# From the repository root
+npm --prefix worker ci
+npm --prefix web ci
+npm --prefix web run build
+npm --prefix scripts install --no-save --package-lock=false playwright@1.66.1 wrangler@4.158.0
+scripts/node_modules/.bin/playwright install chromium
+bash scripts/check-local.sh
+```
 
 ## 4. Manual Production Deploy
 

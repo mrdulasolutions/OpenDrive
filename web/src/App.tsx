@@ -246,6 +246,9 @@ export function App() {
   // Live Activity
   const [events, setEvents] = useState<DriveEvent[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [polling, setPolling] = useState(false);
+  const fileRequest = useRef(0);
+  const openRequest = useRef(0);
 
   // Toast notifications
   const [toast, setToast] = useState<{ kind: "info" | "success" | "warn" | "error"; text: string } | null>(null);
@@ -387,7 +390,7 @@ export function App() {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        if (!signingOut.current && !api.isPasskeySession) leaveSession(true);
+        if (!signingOut.current) leaveSession(true);
       }
     }
   }, [api, token, activeDriveId, leaveSession]);
@@ -398,6 +401,7 @@ export function App() {
 
   const loadFiles = useCallback(async () => {
     if (!token || !activeDriveId) return;
+    const request = ++fileRequest.current;
     try {
       setGrepMatches(null);
       setSemanticHits(null);
@@ -407,24 +411,30 @@ export function App() {
         if (searchMode === "name") {
           const pattern = /[*?[\]{}]/.test(q) ? q : `*${q}*`;
           const res = await api.globFiles(activeDriveId, pattern);
+          if (request !== fileRequest.current) return;
           setFiles(res.files);
         } else if (searchMode === "fuzzy") {
           const res = await api.fuzzyFindFiles(activeDriveId, q, 25);
+          if (request !== fileRequest.current) return;
           setFuzzyHits(res.hits);
         } else if (searchMode === "semantic") {
           const res = await api.semanticSearch(activeDriveId, q, currentFolder || undefined, 15);
+          if (request !== fileRequest.current) return;
           setSemanticHits(res.hits);
         } else {
           const res = await api.grepFiles(activeDriveId, q);
+          if (request !== fileRequest.current) return;
           setGrepMatches(res.matches);
         }
         return;
       }
 
       const res = await api.listFiles(activeDriveId, true);
+      if (request !== fileRequest.current) return;
       setFiles(res.files.filter((f) => f.deleted_at === null));
       setTrashFiles(res.files.filter((f) => f.deleted_at !== null));
     } catch (err) {
+      if (request !== fileRequest.current) return;
       notify("error", err instanceof Error ? err.message : "Could not load your files.");
     }
   }, [api, token, activeDriveId, searchQuery, searchMode, currentFolder, view, notify]);
@@ -448,57 +458,124 @@ export function App() {
   }, [api, token, activeDriveId]);
 
   useEffect(() => {
+    ++openRequest.current;
+    setSelectedFile(null);
+    setEditorDirty(false);
+    setEditorText("");
+    setRevisions([]);
+    setFiles([]);
+    setTrashFiles([]);
+    setPresence([]);
+  }, [activeDriveId]);
+
+  useEffect(() => {
     loadFiles();
     loadPresenceAndApprovals();
   }, [loadFiles, loadPresenceAndApprovals]);
 
-  // Live WebSocket feed (events + multiplayer presence + doc.sync co-editing)
+  // Keep the connection stable while typing or changing views. Only the
+  // current drive may update the UI, and remote drafts never replace local edits.
+  const liveState = useRef({loadFiles, loadPresenceAndApprovals, editorDirty, selectedFile, viewingRev});
+  liveState.current = {loadFiles, loadPresenceAndApprovals, editorDirty, selectedFile, viewingRev};
   useEffect(() => {
     if (!token || !activeDriveId) return;
-    api
-      .listEvents(activeDriveId, 0)
-      .then((res) => setEvents([...res.events].reverse()))
-      .catch(() => {});
+    let stopped = false;
+    let timer: number;
+    let socket: WebSocket | null = null;
+    let since = 0;
+    let retry = 1000;
+    setEvents([]);
+    setPolling(false);
 
-    const ws = new WebSocket(api.wsEventsUrl(activeDriveId));
-    wsRef.current = ws;
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = (event) => {
-      if (event.code === 4001 && wsRef.current === ws && !signingOut.current) leaveSession(true);
-      setWsConnected(false);
-      if (wsRef.current === ws) wsRef.current = null;
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
-        if (msg.type === "presence.update" && Array.isArray(msg.presence)) {
-          setPresence(msg.presence as PresenceEntry[]);
-          return;
-        }
-        if (msg.type === "doc.sync" && typeof msg.path === "string" && typeof msg.content === "string") {
-          setSelectedFile((cur) => {
-            if (cur && cur.path === msg.path && msg.actor !== workspaceInfo?.actor) {
-              setEditorText(msg.content as string);
-            }
-            return cur;
-          });
-          return;
-        }
-        const parsed = msg as unknown as DriveEvent;
-        if (parsed && parsed.seq) {
-          setEvents((prev) => [parsed, ...prev.slice(0, 199)]);
-          loadFiles();
-          loadPresenceAndApprovals();
-        }
-      } catch {
-        // Ignore pong
+    function refresh() {
+      void liveState.current.loadFiles();
+      void liveState.current.loadPresenceAndApprovals();
+    }
+
+    async function journal() {
+      const page = await api.listEvents(activeDriveId, since);
+      if (stopped) return;
+      since = Math.max(since, page.latest_seq);
+      if (page.events.length) {
+        setEvents((old) => [...page.events].reverse().concat(old).slice(0, 200));
+        refresh();
       }
-    };
+    }
+
+    async function poll() {
+      if (stopped || signingOut.current) return;
+      try {
+        await journal();
+        if (!stopped) setPolling(true);
+      } catch {
+        if (!stopped) setPolling(false);
+      }
+      if (!stopped) timer = window.setTimeout(poll, 5000);
+    }
+
+    function reconnect() {
+      if (stopped || signingOut.current) return;
+      setWsConnected(false);
+      timer = window.setTimeout(connect, retry);
+      retry = Math.min(30000, retry * 2);
+    }
+
+    async function connect() {
+      try {
+        const url = await api.wsEventsUrl(activeDriveId);
+        if (stopped || signingOut.current) return;
+        if (!url) return void poll();
+        const ws = new WebSocket(url);
+        wsRef.current = socket = ws;
+        ws.onopen = () => {
+          if (stopped) return;
+          retry = 1000;
+          setWsConnected(true);
+          void journal().catch(() => {});
+        };
+        ws.onclose = (event) => {
+          if (wsRef.current === ws) wsRef.current = null;
+          if (stopped || signingOut.current) return;
+          setWsConnected(false);
+          if (event.code === 4001) return leaveSession(true);
+          if (event.code === 4002) return void poll();
+          reconnect();
+        };
+        ws.onmessage = (ev) => {
+          if (stopped) return;
+          try {
+            const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            if (msg.type === "presence.update" && Array.isArray(msg.presence)) {
+              setPresence(msg.presence as PresenceEntry[]);
+            } else if (msg.type === "doc.sync") {
+              const current = liveState.current;
+              if (!current.editorDirty && !current.viewingRev && current.selectedFile?.path === msg.path &&
+                  typeof msg.content === "string" && msg.actor !== workspaceInfo?.actor) {
+                setEditorText(msg.content);
+              }
+            } else if (typeof msg.seq === "number" && msg.seq > since) {
+              since = msg.seq;
+              setEvents((prev) => [msg as unknown as DriveEvent, ...prev.slice(0, 199)]);
+              refresh();
+            }
+          } catch { /* Ignore keepalives. */ }
+        };
+      } catch (err) {
+        if (stopped) return;
+        if (err instanceof ApiError && err.status === 401 && !signingOut.current) leaveSession(true);
+        else reconnect();
+      }
+    }
+    void connect();
     return () => {
-      ws.close();
-      if (wsRef.current === ws) wsRef.current = null;
+      stopped = true;
+      clearTimeout(timer);
+      socket?.close();
+      if (wsRef.current === socket) wsRef.current = null;
+      setWsConnected(false);
+      setPolling(false);
     };
-  }, [api, token, activeDriveId, loadFiles, loadPresenceAndApprovals, workspaceInfo?.actor, leaveSession]);
+  }, [api, token, activeDriveId, workspaceInfo?.actor, leaveSession]);
 
   const loadSettingsData = useCallback(async () => {
     if (!token) return;
@@ -535,9 +612,15 @@ export function App() {
 
   const openFile = useCallback(
     async (file: FileEntry, rev?: number) => {
+      if (liveState.current.editorDirty && !window.confirm("Discard your unsaved changes and open this file?")) return;
+      const request = ++openRequest.current;
       try {
         setView("files");
         setSelectedFile(file);
+        setEditorText("");
+        setEditorRev(0);
+        setEditorDirty(false);
+        setRevisions([]);
         setViewingRev(rev ?? null);
         setDiffData(null);
         const lowerName = file.filename.toLowerCase();
@@ -552,6 +635,7 @@ export function App() {
           api.readFile(activeDriveId, file.document_id, rev),
           api.listRevisions(activeDriveId, file.document_id),
         ]);
+        if (request !== openRequest.current) return;
         setEditorText(
           content.is_binary
             ? `This is a binary file (${content.format}, ${formatBytes(content.size_bytes)}).\nClick Download above to open it on your Mac.`
@@ -581,7 +665,7 @@ export function App() {
 
   // Follow Agent (Spotlight) mode: automatically jump to the file a followed agent opens or edits
   useEffect(() => {
-    if (!followingActor) return;
+    if (!followingActor || editorDirty) return;
     const p = presence.find((x) => x.actor === followingActor && x.path);
     const l = leases.find((x) => x.actor === followingActor && x.path);
     const targetPath = p?.path || l?.path;
@@ -589,10 +673,11 @@ export function App() {
       const match = files.find((f) => f.path === targetPath);
       if (match) void openFile(match);
     }
-  }, [followingActor, presence, leases, files, selectedFile?.path, openFile]);
+  }, [followingActor, presence, leases, files, selectedFile?.path, openFile, editorDirty]);
 
   const handleSaveFile = useCallback(async () => {
-    if (!selectedFile || selectedFile.is_binary || saving) return;
+    if (!selectedFile || !editorRev || selectedFile.is_binary || saving || workspaceInfo?.role === "read") return;
+    const request = openRequest.current;
     setSaving(true);
     try {
       const res = (await api.updateFile(activeDriveId, selectedFile.document_id, {
@@ -606,6 +691,7 @@ export function App() {
         pending_approval?: boolean;
         secret_warnings?: Array<{ rule: string; line: number }>;
       };
+      if (request !== openRequest.current) return;
       if (res.pending_approval) {
         notify("info", "Your edit was sent for admin approval before landing on this protected folder.");
         setEditorDirty(false);
@@ -628,13 +714,13 @@ export function App() {
           `Someone else edited another part of this file at the same time. We combined both changes into version ${res.file.revision}.`
         );
         const refreshed = await api.readFile(activeDriveId, res.file.document_id);
-        setEditorText(refreshed.text ?? "");
+        if (request === openRequest.current) setEditorText(refreshed.text ?? "");
       } else {
         notify("success", `Saved ${res.file.filename}`);
       }
       loadFiles();
       const revList = await api.listRevisions(activeDriveId, res.file.document_id);
-      setRevisions(revList.revisions);
+      if (request === openRequest.current) setRevisions(revList.revisions);
     } catch (err) {
       if (err instanceof ApiError && err.code === "stale_version") {
         notify(
@@ -655,7 +741,7 @@ export function App() {
     } finally {
       setSaving(false);
     }
-  }, [api, activeDriveId, selectedFile, editorText, editorRev, saving, notify, loadFiles, loadPresenceAndApprovals]);
+  }, [api, activeDriveId, selectedFile, editorText, editorRev, saving, notify, loadFiles, loadPresenceAndApprovals, workspaceInfo?.role]);
 
   const loadSelectedDiff = useCallback(
     async (file: FileEntry, targetRev: number) => {
@@ -708,6 +794,7 @@ export function App() {
         path: fullPath,
         content: `# ${fullPath.split("/").pop()?.replace(/\.[^.]+$/, "") || "Untitled"}\n\n`,
         summary: "created in web app",
+        create_only: true,
       });
       setNewFilePath("");
       setShowNewFileModal(false);
@@ -750,6 +837,7 @@ export function App() {
         content:
           "# Welcome to OpenDrive\n\nThis folder stays in sync between your Mac, your teammates, and your AI assistants.\n\n- Edit files right here or open them in Finder.\n- Two people (or AI tools) can edit the same file without overwriting each other.\n- Deleted files stay in Recently Deleted for 1 hour so you can undo mistakes.\n",
         summary: "welcome note",
+        create_only: true,
       });
       await loadFiles();
       await openFile(res.file);
@@ -1485,7 +1573,7 @@ export function App() {
                 title="View Cloudflare connection status"
               >
                 <span className={`status-dot ${wsConnected ? "online" : ""}`} />
-                <span>{wsConnected ? "Synced live" : "Connecting…"}</span>
+                <span>{wsConnected ? "Synced live" : polling ? "Checking for updates" : "Connecting…"}</span>
               </button>
               <button
                 type="button"
@@ -2026,19 +2114,21 @@ export function App() {
                         <IconHistory size={14} />
                         <span>History ({revisions.length})</span>
                       </button>
-                      <a
+                      <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
-                        href={api.downloadUrl(activeDriveId, selectedFile.document_id)}
-                        download={selectedFile.filename}
+                        onClick={() => void api.downloadFile(activeDriveId, selectedFile).catch(() =>
+                          notify("error", "Could not start the download. Try again."))}
                         title="Download file"
+                        aria-label="Download file"
                       >
                         <IconDownload size={14} />
-                      </a>
+                      </button>
                       {!selectedFile.is_binary && docTab === "edit" && (
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          disabled={saving || (!editorDirty && !viewingRev)}
+                          disabled={saving || !editorRev || workspaceInfo?.role === "read" || (!editorDirty && !viewingRev)}
                           onClick={handleSaveFile}
                         >
                           {saving
@@ -2052,8 +2142,16 @@ export function App() {
                         type="button"
                         className="btn btn-danger-soft btn-sm"
                         title="Move to Recently Deleted"
+                        disabled={workspaceInfo?.role === "read" || saving}
                         onClick={async () => {
-                          await api.deleteFile(activeDriveId, selectedFile.document_id);
+                          if (editorDirty && !window.confirm("Discard your unsaved changes and move this file to the trash?")) return;
+                          try {
+                            await api.deleteFile(activeDriveId, selectedFile.document_id);
+                          } catch (err) {
+                            notify("error", err instanceof Error ? err.message : "Could not delete this file.");
+                            return;
+                          }
+                          setEditorDirty(false);
                           notify("info", `Moved "${selectedFile.filename}" to Recently Deleted (kept for 1 hour).`);
                           setSelectedFile(null);
                           loadFiles();
@@ -2134,7 +2232,7 @@ export function App() {
                       <textarea
                         className={`doc-textarea doc-font-${editorFontSize}`}
                         value={editorText}
-                        readOnly={selectedFile.is_binary}
+                        readOnly={saving || !editorRev || selectedFile.is_binary || workspaceInfo?.role === "read"}
                         onChange={(e) => {
                           const nextVal = e.target.value;
                           setEditorText(nextVal);
@@ -2454,7 +2552,7 @@ export function App() {
                 </p>
               </div>
               <span className={`pill-soft ${wsConnected ? "pill-ok" : ""}`}>
-                {wsConnected ? "Live updates on" : "Reconnecting…"}
+                {wsConnected ? "Live updates on" : polling ? "Checking for updates" : "Reconnecting…"}
               </span>
             </div>
 

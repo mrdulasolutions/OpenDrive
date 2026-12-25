@@ -533,7 +533,8 @@ export function SharesPanel({
               />
             </label>
             <label className="field">
-              <span>Restrict email domain (optional)</span>
+              <span>Ask for an email domain (optional)</span>
+              <small className="muted">OpenDrive checks the text only. It can’t verify who owns the email. Use a password for private links.</small>
               <input
                 type="text"
                 value={emailDomain}

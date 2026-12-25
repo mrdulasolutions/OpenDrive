@@ -40,6 +40,7 @@ tokenRoutes.post("/keys", async (c) => {
 
   const body = await c.req.json<{ name?: string; role?: ApiKeyRole }>();
   const name = (body.name || "").trim();
+  if (/^user:/i.test(name)) return c.json({ error: "reserved_key_name", message: "Use a name without the user: prefix." }, 400);
   if (!name) {
     return c.json({ error: "bad_request", message: "Key name is required." }, 400);
   }
@@ -125,17 +126,21 @@ tokenRoutes.post("/keys/:keyId/rotate", async (c) => {
   const keyHash = await sha256Hex(token);
   const now = new Date().toISOString();
 
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE api_keys SET revoked_at = ? WHERE id = ?").bind(now, existing.id),
+  const [created] = await c.env.DB.batch<{role: ApiKeyRole}>([
     c.env.DB.prepare(
-      "INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(newId, auth.workspaceId, existing.name, displayPrefix, keyHash, existing.role, now),
+      `INSERT INTO api_keys (id,workspace_id,name,prefix,key_hash,role,created_at)
+       SELECT ?,workspace_id,name,?,?,role,? FROM api_keys
+       WHERE id=? AND workspace_id=? AND revoked_at IS NULL RETURNING role`
+    ).bind(newId, displayPrefix, keyHash, now, existing.id, auth.workspaceId),
+    c.env.DB.prepare("UPDATE api_keys SET revoked_at=? WHERE id=? AND revoked_at IS NULL").bind(now, existing.id),
   ]);
+  const role = created.results[0]?.role;
+  if (!role) return c.json({ error: "not_found", message: "Active API key not found." }, 404);
 
   await recordAudit(c.env.DB, auth, "api_key.rotate", null, newId, {
     replaced_key_id: existing.id,
     name: existing.name,
-    role: existing.role,
+    role,
   });
 
   return c.json(
@@ -148,7 +153,7 @@ tokenRoutes.post("/keys/:keyId/rotate", async (c) => {
         workspace_id: auth.workspaceId,
         name: existing.name,
         prefix: displayPrefix,
-        role: existing.role,
+        role,
         created_at: now,
         secret: token,
       },

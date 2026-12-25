@@ -39,6 +39,22 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  journeys:
+    name: Local API and browser journeys
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - run: npm --prefix worker ci && npm --prefix web ci && npm --prefix web run build
+      - run: npm --prefix scripts install --no-save --package-lock=false playwright@1.66.1 wrangler@4.158.0
+      - run: scripts/node_modules/.bin/playwright install --with-deps chromium
+      - run: bash scripts/check-local.sh
+
   cli:
     name: Go CLI (Vet, Race Tests & Cross-Build)
     runs-on: ubuntu-latest

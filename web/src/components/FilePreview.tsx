@@ -784,6 +784,11 @@ export function FilePreview({
   const [tab, setTab] = useState<"preview" | "raw" | "ai-markdown">("preview");
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [blobError, setBlobError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState(false);
+  const download = () => {
+    setDownloadError(false);
+    void api.downloadFile(driveId, file).catch(() => setDownloadError(true));
+  };
   const [blobLoading, setBlobLoading] = useState(false);
 
   const [mdView, setMdView] = useState<{ markdown: string; extractor?: string } | null>(null);
@@ -891,7 +896,7 @@ export function FilePreview({
         background: "var(--surface)",
       }}
     >
-      {/* Compact sub-bar (hides duplicate Download/Edit when embedded inside main editor) */}
+      {downloadError && <div role="alert" className="alert alert-error">Could not start the download. Please try again.</div>}
       <div
         style={{
           display: "flex",
@@ -940,14 +945,12 @@ export function FilePreview({
 
         {!embedded && (
           <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-            <a
-              href={api.downloadUrl(driveId, file.document_id)}
-              download={file.filename}
+            <button type="button" onClick={download}
               className="btn btn-secondary btn-sm"
             >
               <IconDownload size={14} />
               <span>Download</span>
-            </a>
+            </button>
             {onEditClick && !file.is_binary && (
               <button type="button" className="btn btn-primary btn-sm" onClick={onEditClick}>
                 Edit
@@ -1079,14 +1082,12 @@ export function FilePreview({
               <strong>AI Markdown View</strong> to inspect extracted text.
             </p>
             <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
-              <a
-                href={api.downloadUrl(driveId, file.document_id)}
-                download={file.filename}
+              <button type="button" onClick={download}
                 className="btn btn-primary btn-sm"
               >
                 <IconDownload size={14} />
                 <span>Download file</span>
-              </a>
+              </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"

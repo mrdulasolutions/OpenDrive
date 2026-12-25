@@ -31,7 +31,7 @@ OpenDrive runs as a single self-contained **Cloudflare Worker** backed by Cloudf
 opendrive/
 ├── wrangler.jsonc            # Root 1-click Cloudflare deploy configuration
 ├── package.json              # Root build / deploy / test scripts
-├── worker/                   # Cloudflare Worker API, DO, MCP, Artifacts, migrations (0001-0005)
+├── worker/                   # Cloudflare Worker API, DO, MCP, Artifacts, migrations (0001-0008)
 ├── web/                      # React + Vite + TypeScript Web Console
 ├── cli/                      # Go CLI, stdio MCP server, macOS/Linux NFSv3, Windows WebDAV, Tray companion
 ├── sdk/python/               # Zero-dependency sync + async Python SDK

@@ -12,6 +12,7 @@ import { InvalidPatternError, readLineRange } from "../glob";
 import {
   checkApprovalGate,
   checkFolderAcl,
+  filterReadablePaths,
   enforceDriveQuota,
   getDrivePolicy,
   postWriteIndexing,
@@ -69,28 +70,8 @@ async function resolveFileRecord(
   }
 }
 
-async function filterReadablePaths<T extends { path: string }>(
-  db: D1Database,
-  auth: AuthContext,
-  driveId: string,
-  items: T[]
-): Promise<T[]> {
-  if (items.length === 0) return items;
-  const scoped = items.filter((item) => checkPathScope(auth, item.path));
-  if (scoped.length === 0) return [];
-
-  const hasAcls = await db
-    .prepare("SELECT 1 AS any_acl FROM folder_acls WHERE drive_id = ? LIMIT 1")
-    .bind(driveId)
-    .first<{ any_acl: number }>();
-  if (!hasAcls) return scoped;
-
-  const allowed: T[] = [];
-  for (const item of scoped) {
-    const acl = await checkFolderAcl(db, auth, driveId, item.path, "read");
-    if (acl.allowed) allowed.push(item);
-  }
-  return allowed;
+async function canComment(db: D1Database, auth: AuthContext, drive: string, path: string) {
+  return canWrite(auth) && checkPathScope(auth, path) && (await checkFolderAcl(db, auth, drive, path, "write")).allowed;
 }
 
 /**
@@ -211,10 +192,13 @@ speedRoutes.post("/orient", async (c) => {
     limit: body.limit,
   });
 
-  const [hotFiles, fuzzyMatches, symbolHits] = await Promise.all([
+  const [hotFiles, fuzzyMatches, symbolHits, leases, presence, events] = await Promise.all([
     filterReadablePaths(c.env.DB, auth, drive.id, raw.hot_files),
     filterReadablePaths(c.env.DB, auth, drive.id, raw.fuzzy_matches),
     filterReadablePaths(c.env.DB, auth, drive.id, raw.symbol_hits),
+    filterReadablePaths(c.env.DB, auth, drive.id, raw.active_leases),
+    filterReadablePaths(c.env.DB, auth, drive.id, raw.live_presence),
+    filterReadablePaths(c.env.DB, auth, drive.id, raw.recent_events),
   ]);
 
   return c.json({
@@ -222,10 +206,10 @@ speedRoutes.post("/orient", async (c) => {
     hot_files: hotFiles,
     fuzzy_matches: fuzzyMatches,
     symbol_hits: symbolHits,
-    active_leases: raw.active_leases,
-    live_presence: raw.live_presence,
-    blackboard: raw.blackboard,
-    recent_events: raw.recent_events.filter((e) => !e.path || checkPathScope(auth, e.path)),
+    active_leases: leases,
+    live_presence: presence,
+    blackboard: auth.scopedFolderPrefix ? [] : raw.blackboard,
+    recent_events: events,
   });
 });
 
@@ -959,7 +943,7 @@ speedRoutes.get("/presence", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
-  const presence = await stub.listPresence();
+  const presence = await filterReadablePaths(c.env.DB, auth, drive.id, await stub.listPresence());
   return c.json({ drive_id: drive.id, presence });
 });
 
@@ -976,13 +960,20 @@ speedRoutes.post("/presence", async (c) => {
     .catch(() => ({} as { path?: string; line?: number; status?: string; intent?: string }));
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
-  const presence = await stub.updatePresence({
+  let path = "";
+  try { path = body.path ? normalizePath(body.path) : ""; }
+  catch { return c.json({ error: "bad_request" }, 400); }
+  if (!checkPathScope(auth, path) || !(await checkFolderAcl(c.env.DB, auth, drive.id, path, "read")).allowed) {
+    return c.json({ error: "scope_denied" }, 403);
+  }
+  const entries = await stub.updatePresence({
     actor: auth.actor,
-    path: body.path ?? "",
+    path,
     line: body.line ?? 1,
     status: body.status ?? "active",
     intent: body.intent ?? "",
   });
+  const presence = await filterReadablePaths(c.env.DB, auth, drive.id, entries);
 
   return c.json({ drive_id: drive.id, presence });
 });
@@ -1047,6 +1038,7 @@ speedRoutes.post("/comments", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  if (!(await canComment(c.env.DB, auth, drive.id, path))) return c.json({ error: "forbidden" }, 403);
   const thread = await stub.createCommentThread({
     driveId: drive.id,
     path,
@@ -1081,6 +1073,10 @@ speedRoutes.post("/comments/:threadId/reply", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  const threadPath = await stub.commentPath(threadId);
+  if (!threadPath || !(await canComment(c.env.DB, auth, drive.id, threadPath))) {
+    return c.json({ error: "forbidden", message: "You can't change this thread." }, 403);
+  }
   const thread = await stub.replyCommentThread({
     threadId,
     actor: auth.actor,
@@ -1111,6 +1107,10 @@ speedRoutes.patch("/comments/:threadId", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  const threadPath = await stub.commentPath(threadId);
+  if (!threadPath || !(await canComment(c.env.DB, auth, drive.id, threadPath))) {
+    return c.json({ error: "forbidden", message: "You can't change this thread." }, 403);
+  }
   const thread = await stub.resolveCommentThread(threadId, body.status);
   if (!thread) {
     return c.json({ error: "not_found", message: "Comment thread not found." }, 404);
@@ -1131,6 +1131,7 @@ speedRoutes.get("/blackboard", async (c) => {
   }
 
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  if (auth.scopedFolderPrefix) return c.json({ error: "scope_denied", message: "The blackboard is shared across the drive." }, 403);
   const entries = await stub.listBlackboard();
   return c.json({ drive_id: drive.id, entries });
 });
@@ -1153,6 +1154,7 @@ speedRoutes.put("/blackboard/:key", async (c) => {
 
   const body = await c.req.json<{ category?: string; value?: BlackboardValue }>();
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  if (auth.scopedFolderPrefix) return c.json({ error: "scope_denied", message: "The blackboard is shared across the drive." }, 403);
   const entry = await stub.setBlackboardEntry({
     key,
     category: body.category,
@@ -1176,6 +1178,7 @@ speedRoutes.delete("/blackboard/:key", async (c) => {
 
   const key = decodeURIComponent(c.req.param("key") || "").trim();
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
+  if (auth.scopedFolderPrefix) return c.json({ error: "scope_denied", message: "The blackboard is shared across the drive." }, 403);
   const res = await stub.deleteBlackboardEntry(key);
   return c.json({ deleted: res.deleted, key });
 });

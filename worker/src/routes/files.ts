@@ -16,6 +16,7 @@ import {
 import {
   checkApprovalGate,
   checkFolderAcl,
+  filterReadablePaths as filterReadableByAcl,
   enforceDriveQuota,
   getDrivePolicy,
   postWriteIndexing,
@@ -122,26 +123,6 @@ function runInBackground(c: AppContext, promise: Promise<unknown>): void {
   }
 }
 
-async function filterReadableByAcl<T extends { path: string }>(
-  db: D1Database,
-  auth: AuthContext,
-  driveId: string,
-  items: T[]
-): Promise<T[]> {
-  if (items.length === 0) return items;
-  const hasAcls = await db
-    .prepare("SELECT 1 AS any_acl FROM folder_acls WHERE drive_id = ? LIMIT 1")
-    .bind(driveId)
-    .first<{ any_acl: number }>();
-  if (!hasAcls) return items;
-
-  const allowed: T[] = [];
-  for (const item of items) {
-    const acl = await checkFolderAcl(db, auth, driveId, item.path, "read");
-    if (acl.allowed) allowed.push(item);
-  }
-  return allowed;
-}
 
 function checkSecretsGuard(
   c: AppContext,
@@ -827,6 +808,7 @@ fileRoutes.post("/", async (c) => {
   let expectedRevision: number | undefined;
   let summary = "create";
   let mergeEnabled = true;
+  let createOnly = false;
 
   if (contentType.includes("application/json")) {
     const body = await c.req.json<{
@@ -838,7 +820,9 @@ fileRoutes.post("/", async (c) => {
       expected_revision?: number;
       summary?: string;
       merge?: boolean;
+      create_only?: boolean;
     }>();
+    createOnly = body.create_only === true;
     rawPath = body.path || "";
     declaredFormat = body.format;
     externalId = body.external_id ?? null;
@@ -894,6 +878,7 @@ fileRoutes.post("/", async (c) => {
     .first<FileRecord>();
 
   if (existing) {
+    if (createOnly) return c.json({ error: "already_exists", message: "That file already exists. Choose a new name or open the existing file." }, 409);
     return performVersionedWrite({
       c,
       driveId: drive.id,

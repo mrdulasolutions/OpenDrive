@@ -1,4 +1,5 @@
 import { extractMarkdownView } from "./markdown-extract";
+import { checkPathScope } from "./auth";
 import { indexDocumentForSearch } from "./semantic-search";
 import { normalizeFolderPrefix, type AuthContext, type FileRecord } from "./types";
 
@@ -34,6 +35,7 @@ function prefixMatchesPath(prefix: string, path: string): boolean {
 }
 
 function extractActorEmail(actor: string): string | null {
+  if (actor.startsWith("key:user:")) return actor.slice("key:user:".length).toLowerCase();
   const idx = actor.indexOf(":");
   if (idx !== -1) {
     const rest = actor.slice(idx + 1).trim().toLowerCase();
@@ -80,31 +82,38 @@ export async function getDrivePolicy(
   };
 }
 
-export async function checkFolderAcl(
-  db: D1Database,
-  auth: AuthContext,
-  driveId: string,
-  path: string,
-  required: "read" | "write"
-): Promise<{ allowed: true } | { allowed: false; message: string; acl_id: string }> {
-  const rows = await db
-    .prepare(
-      `SELECT id, folder_prefix, subject_type, subject_value, permission
-       FROM folder_acls
-       WHERE drive_id = ?`
-    )
-    .bind(driveId)
-    .all<FolderAclRow>();
+async function readRules(db: D1Database, driveId: string) {
+  const rows = await db.prepare(
+    "SELECT id,folder_prefix,subject_type,subject_value,permission FROM folder_acls WHERE drive_id=?"
+  ).bind(driveId).all<FolderAclRow>();
+  return rows.results;
+}
 
-  if (rows.results.length === 0) {
-    return { allowed: true };
-  }
+// Read rules once per batch, even for large listings or a busy event feed.
+export async function filterReadablePaths<T extends { path: string }>(
+  db: D1Database, auth: AuthContext, driveId: string, items: T[]
+): Promise<T[]> {
+  const scoped = items.filter((item) => checkPathScope(auth, item.path));
+  if (!scoped.length) return [];
+  const rules = await readRules(db, driveId);
+  return rules.length ? scoped.filter((item) => evaluateRules(rules, auth, item.path, "read").allowed) : scoped;
+}
+
+export async function checkFolderAcl(
+  db: D1Database, auth: AuthContext, driveId: string, path: string, required: "read" | "write"
+) {
+  return evaluateRules(await readRules(db, driveId), auth, path, required);
+}
+
+function evaluateRules(
+  rules: FolderAclRow[], auth: AuthContext, path: string, required: "read" | "write"
+): { allowed: true } | { allowed: false; message: string; acl_id: string } {
 
   const actorLower = auth.actor.toLowerCase();
   const actorEmail = extractActorEmail(auth.actor);
   const roleLower = auth.role.toLowerCase();
 
-  const matching = rows.results.filter((row) => {
+  const matching = rules.filter((row) => {
     if (!prefixMatchesPath(row.folder_prefix, path)) return false;
     const val = row.subject_value.trim().toLowerCase();
     if (row.subject_type === "actor") return val === actorLower;

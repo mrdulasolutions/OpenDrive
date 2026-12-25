@@ -8,6 +8,15 @@ import { recordAudit, slugify } from "./helpers";
 export const publicInviteRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
 export const memberRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
 
+// Member API keys use the reserved user:<email> name. Revoke dependent
+// temporary grants on a role change, including mounts and SSO-issued passes.
+function revokeMemberPasses(db: D1Database, workspace: string, email: string, now: string) {
+  return db.prepare(
+    `UPDATE sandbox_tokens SET revoked_at=? WHERE workspace_id=? AND revoked_at IS NULL
+       AND created_by IN (?,?,?)`
+  ).bind(now, workspace, "key:user:" + email, "cf:" + email, "ts:" + email);
+}
+
 /**
  * POST /v1/invites/accept — redeems a single-use, 48-hour invite link over HTTPS
  * and mints a personal workspace key directly into the teammate's browser.
@@ -48,39 +57,39 @@ publicInviteRoutes.post("/invites/accept", async (c) => {
   }
 
   const now = new Date().toISOString();
-  const mark = await c.env.DB.prepare(
-    "UPDATE pending_invites SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL"
-  )
-    .bind(now, invite.id)
-    .run();
-
-  if ((mark.meta.changes ?? 0) === 0) {
-    return c.json({ error: "already_used", message: "This invite link was already used." }, 410);
-  }
-
-  const keyId = `key_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const keyId = "key_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
   const { token, displayPrefix } = generateSecretToken("od_key");
-  const keyHash = await sha256Hex(token);
-
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE users SET last_seen_at = ?, auth_provider = 'email_invite' WHERE id = ?").bind(
-      now,
-      invite.user_id
-    ),
-    c.env.DB.prepare(
-      "INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(keyId, invite.workspace_id, `user:${invite.email}`, displayPrefix, keyHash, invite.role, now),
+  const db = c.env.DB;
+  // Claim and issue in one transaction. The membership is authoritative at
+  // redemption time, even when an admin is changing it in another tab.
+  const [issued] = await db.batch<{role: ApiKeyRole}>([
+    db.prepare(
+      `INSERT INTO api_keys (id,workspace_id,name,prefix,key_hash,role,created_at)
+       SELECT ?,i.workspace_id,'user:' || i.email,?,?,m.role,?
+       FROM pending_invites i JOIN workspace_members m
+       ON m.workspace_id=i.workspace_id AND m.user_id=i.user_id
+       WHERE i.id=? AND i.accepted_at IS NULL AND i.expires_at>?
+       RETURNING role`
+    ).bind(keyId, displayPrefix, await sha256Hex(token), now, invite.id, now),
+    db.prepare(
+      "UPDATE pending_invites SET accepted_at=? WHERE id=? AND EXISTS (SELECT 1 FROM api_keys WHERE id=?)"
+    ).bind(now, invite.id, keyId),
+    db.prepare(
+      "UPDATE users SET last_seen_at=?, auth_provider='email_invite' WHERE id=? AND EXISTS (SELECT 1 FROM api_keys WHERE id=?)"
+    ).bind(now, invite.user_id, keyId),
   ]);
+  const role = issued.results[0]?.role;
+  if (!role) return c.json({ error: "expired", message: "Ask an admin for a fresh invite." }, 410);
 
   return c.json({
     accepted: true,
     email: invite.email,
-    role: invite.role,
+    role,
     api_key: {
       id: keyId,
       prefix: displayPrefix,
       secret: token,
-      role: invite.role,
+      role,
     },
   });
 });
@@ -168,14 +177,7 @@ memberRoutes.post("/members/invite", async (c) => {
       .run();
   }
 
-  const memberId = `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
-  await c.env.DB.prepare(
-    `INSERT INTO workspace_members (id, workspace_id, user_id, role, invited_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role`
-  )
-    .bind(memberId, auth.workspaceId, userId, role, auth.actor, now)
-    .run();
+  const memberId = "mem_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 
   // Always create a single-use 48-hour invite link (never puts permanent keys in email!)
   const invBytes = new Uint8Array(24);
@@ -189,28 +191,34 @@ memberRoutes.post("/members/invite", async (c) => {
   const inviteExpires = new Date(nowMs + 48 * 3600 * 1000).toISOString();
   const inviteId = `inv_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 
-  await c.env.DB.prepare(
-    `INSERT INTO pending_invites (id, workspace_id, user_id, email, display_name, role, token_hash, invited_by, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(inviteId, auth.workspaceId, userId, email, displayName, role, inviteHash, auth.actor, inviteExpires, now)
-    .run();
-
-  const reqOrigin = new URL(c.req.url).origin;
-  const inviteUrl = `${reqOrigin}/?invite=${encodeURIComponent(inviteToken)}`;
-
+  const db = c.env.DB;
+  const statements = [
+    db.prepare(
+      `INSERT INTO workspace_members (id,workspace_id,user_id,role,invited_by,created_at)
+       VALUES (?,?,?,?,?,?) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role
+       RETURNING id`
+    ).bind(memberId, auth.workspaceId, userId, role, auth.actor, now),
+    db.prepare("DELETE FROM pending_invites WHERE workspace_id=? AND user_id=? AND accepted_at IS NULL")
+      .bind(auth.workspaceId, userId),
+    db.prepare(
+      `INSERT INTO pending_invites (id,workspace_id,user_id,email,display_name,role,token_hash,invited_by,expires_at,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`
+    ).bind(inviteId, auth.workspaceId, userId, email, displayName, role, inviteHash, auth.actor, inviteExpires, now),
+    db.prepare("UPDATE api_keys SET role=? WHERE workspace_id=? AND name=? AND revoked_at IS NULL")
+      .bind(role, auth.workspaceId, "user:" + email),
+    revokeMemberPasses(db, auth.workspaceId, email, now),
+  ];
+  const inviteUrl = new URL(c.req.url).origin + "/?invite=" + encodeURIComponent(inviteToken);
   let personalKey: { id: string; secret: string; prefix: string } | null = null;
   if (body.mint_personal_key === true) {
-    const keyId = `key_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const keyId = "key_" + crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     const { token, displayPrefix } = generateSecretToken("od_key");
-    const keyHash = await sha256Hex(token);
-    await c.env.DB.prepare(
-      "INSERT INTO api_keys (id, workspace_id, name, prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    )
-      .bind(keyId, auth.workspaceId, `user:${email}`, displayPrefix, keyHash, role, now)
-      .run();
+    statements.push(db.prepare(
+      "INSERT INTO api_keys (id,workspace_id,name,prefix,key_hash,role,created_at) VALUES (?,?,?,?,?,?,?)"
+    ).bind(keyId, auth.workspaceId, "user:" + email, displayPrefix, await sha256Hex(token), role, now));
     personalKey = { id: keyId, secret: token, prefix: displayPrefix };
   }
+  const [membership] = await db.batch<{id: string}>(statements);
 
   // Send transactional invite email via Cloudflare Email Service binding if requested
   let emailSent = false;
@@ -276,7 +284,7 @@ memberRoutes.post("/members/invite", async (c) => {
   return c.json(
     {
       member: {
-        id: memberId,
+        id: membership.results[0].id,
         user_id: userId,
         email,
         display_name: displayName,
@@ -306,11 +314,22 @@ memberRoutes.patch("/members/:memberId", async (c) => {
     return c.json({ error: "bad_request", message: "Role must be read, read_write, or admin." }, 400);
   }
   const memberId = c.req.param("memberId");
-  const res = await c.env.DB.prepare(
-    "UPDATE workspace_members SET role = ? WHERE id = ? AND workspace_id = ?"
-  )
-    .bind(body.role, memberId, auth.workspaceId)
-    .run();
+  const db = c.env.DB;
+  const member = await db.prepare(
+    "SELECT u.email,m.user_id FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.id=? AND m.workspace_id=?"
+  ).bind(memberId,auth.workspaceId).first<{email: string; user_id: string}>();
+  if (!member) return c.json({ error: "not_found", message: "Member not found." }, 404);
+  const [res] = await db.batch([
+    db.prepare("UPDATE workspace_members SET role=? WHERE id=? AND workspace_id=?")
+      .bind(body.role, memberId, auth.workspaceId),
+    db.prepare(`UPDATE api_keys SET role=? WHERE workspace_id=? AND name=? AND revoked_at IS NULL
+      AND EXISTS (SELECT 1 FROM workspace_members WHERE id=?)`)
+      .bind(body.role, auth.workspaceId, "user:" + member.email, memberId),
+    db.prepare(`UPDATE pending_invites SET role=? WHERE workspace_id=? AND user_id=? AND accepted_at IS NULL
+      AND EXISTS (SELECT 1 FROM workspace_members WHERE id=?)`)
+      .bind(body.role,auth.workspaceId,member.user_id,memberId),
+    revokeMemberPasses(db, auth.workspaceId, member.email, new Date().toISOString()),
+  ]);
 
   if (res.meta.changes === 0) {
     return c.json({ error: "not_found", message: "Member not found." }, 404);
@@ -341,6 +360,9 @@ memberRoutes.delete("/members/:memberId", async (c) => {
 
   const now = new Date().toISOString();
   await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM pending_invites WHERE workspace_id=? AND accepted_at IS NULL
+      AND user_id=(SELECT user_id FROM workspace_members WHERE id=?)`).bind(auth.workspaceId, memberId),
+    revokeMemberPasses(c.env.DB, auth.workspaceId, row.email, now),
     c.env.DB.prepare("DELETE FROM workspace_members WHERE id = ?").bind(memberId),
     c.env.DB.prepare(
       "UPDATE api_keys SET revoked_at = ? WHERE workspace_id = ? AND name = ? AND revoked_at IS NULL"

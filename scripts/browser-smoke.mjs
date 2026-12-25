@@ -1,0 +1,130 @@
+// Run only against a fresh, local Wrangler database. See docs/SELF-HOSTING.md.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+
+const base = new URL(process.env.OPENDRIVE_URL || "http://localhost:8787");
+assert.ok(["localhost", "127.0.0.1"].includes(base.hostname));
+base.hostname = "localhost"; // Local WebAuthn relying party
+const status = await fetch(new URL("/v1/status", base));
+assert.equal((await status.json()).bootstrapped, false, "Start a fresh local test instance");
+const browser = await chromium.launch({ executablePath: process.env.QA_CHROMIUM });
+const errors = [];
+const visited = [];
+const button = (p, name) => p.getByRole("button", { name, exact: true }).first();
+
+async function device(transport, mobile = false) {
+  const context = await browser.newContext(mobile ?
+    { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {});
+  context.setDefaultTimeout(10000);
+  const page = await context.newPage();
+  page.on("pageerror", (err) => errors.push(err.name));
+  page.on("websocket", (ws) => visited.push(ws.url()));
+  page.on("request", (req) => visited.push(req.url()));
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport, hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true,
+  }});
+  await page.goto(base.origin);
+  return page;
+}
+
+async function settings(page) {
+  if (await button(page, "Open navigation menu").isVisible()) await button(page, "Open navigation menu").click();
+  await button(page, "Settings").click();
+  await button(page, "Passkeys").click();
+  await page.getByRole("heading", { name: "Your passkeys" }).waitFor();
+}
+async function addPasskey(page, name) {
+  await page.getByPlaceholder("My Mac or spare YubiKey").fill(name);
+  await button(page, "Add passkey").click();
+  await page.getByText("Passkey added.", {exact: false}).waitFor();
+}
+async function logout(page) {
+  if (await button(page, "Open navigation menu").isVisible()) await button(page, "Open navigation menu").click();
+  await button(page, "Sign out").click();
+  await button(page, "Sign in with a passkey").waitFor();
+}
+async function checkDownload(page, expected) {
+  const [download] = await Promise.all([page.waitForEvent("download"),button(page, "Download file").click()]);
+  assert.equal(await readFile(await download.path(), "utf8"), expected);
+  assert.equal(download.suggestedFilename(), "roadmap.md");
+}
+
+try {
+  const page = await device("usb");
+  await button(page, "Create my drive").click();
+  await page.getByTitle("Connected live").waitFor({state:"attached"});
+  await button(page, "New file").click();
+  await page.getByPlaceholder("notes/ideas.md").fill("roadmap.md");
+  await button(page, "Create file").click();
+  await button(page, "Edit").click();
+  const content = "# Roadmap\n\n## Launch goals\n\nShip a safe drive.\n";
+  await page.locator("textarea.doc-textarea:not([readonly])").fill(content);
+  await button(page, "Save").click();
+  await page.getByText("Saved · v2", {exact: true}).waitFor();
+  await button(page, "Outline").click();
+  await page.getByRole("button", {name: /Launch goals/}).waitFor();
+  await button(page, "Fuzzy").click();
+  await page.getByPlaceholder(/Fuzzy find/).fill("rdmp");
+  await page.getByText(/Fuzzy finder .*1 match/).waitFor();
+  await page.locator("button.file-row").filter({hasText:"roadmap.md"}).first().click();
+  await checkDownload(page, content);
+  await button(page, "New file").click();
+  await page.getByPlaceholder("notes/ideas.md").fill("roadmap.md");
+  await button(page, "Create file").click();
+  await page.getByText(/That file already exists/).waitFor();
+  await button(page, "Cancel").click();
+  await checkDownload(page, content);
+  console.log("PASS create, edit, outline, fuzzy search, download, duplicate-name protection");
+
+  await settings(page);
+  const [card] = await Promise.all([page.waitForEvent("download"),button(page, "Save recovery card (.txt)").click()]);
+  await addPasskey(page, "Test USB");
+  await logout(page);
+  await page.getByRole("checkbox", { name: /Keep me signed/ }).check();
+  await button(page, "Sign in with a passkey").click();
+  await page.getByTitle("Connected live").waitFor({state:"attached"});
+  await page.locator("button.file-row").filter({hasText:"roadmap.md"}).first().click();
+  await checkDownload(page, content);
+  const second = await page.context().newPage();
+  await second.goto(base.origin);
+  await button(second, "Settings").waitFor();
+  await logout(page);
+  await button(second, "Sign in with a passkey").waitFor();
+  await second.reload();
+  await button(second, "Sign in with a passkey").waitFor();
+  console.log("PASS USB sign-in, session download, sign-out in two tabs");
+
+  const phone = await device("internal", true);
+  await phone.locator("input[type=file]").setInputFiles(await card.path());
+  await button(phone, "Open navigation menu").waitFor();
+  await settings(phone);
+  await addPasskey(phone, "Phone");
+  await logout(phone);
+  await button(phone,"Sign in with a passkey").click();
+  await button(phone, "Open navigation menu").waitFor();
+  console.log("PASS mobile recovery and platform passkey");
+
+  await page.locator("input[type=file]").setInputFiles(await card.path());
+  await settings(page);
+  for (const label of ["Test USB", "Phone"]) {
+    page.once("dialog", dialog => dialog.accept());
+    await button(page, "Remove " + label).click();
+    await button(page, "Remove " + label).waitFor({state: "detached"});
+  }
+  await button(page, "New file").click();
+  await page.getByPlaceholder("notes/ideas.md").fill("after-removal.md");
+  await button(page, "Create file").click();
+  await button(phone, "Sign in with a passkey").waitFor();
+  await logout(page);
+  await button(page, "Sign in with a passkey").click();
+  await page.getByRole("alert").waitFor();
+  assert.equal(visited.some(url => /od_(key|sbx|session)_/.test(url)), false);
+  assert.deepEqual(errors, []);
+  console.log("PASS remote removal, deleted credential refused, clean browser URLs");
+} finally {
+  await browser.close();
+}

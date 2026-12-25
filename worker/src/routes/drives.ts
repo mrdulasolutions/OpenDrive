@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { canAdmin, canWrite, checkDriveScope } from "../auth";
 import type { DriveRecord } from "../types";
+import { canStream } from "./tickets";
+import { filterReadablePaths } from "../governance";
 import type { AppBindings, AppVariables } from "./helpers";
 import { recordAudit, resolveDrive, slugify } from "./helpers";
 
@@ -165,28 +167,20 @@ driveRoutes.get("/:driveId/events", async (c) => {
   const stub = c.env.DRIVE_COORDINATOR.getByName(drive.id);
 
   if (c.req.header("Upgrade")?.toLowerCase() === "websocket") {
-    // Only the guard can attach a session. Never pass a browser cookie into
-    // the coordinator or trust a client-supplied internal header.
+    if (!await canStream(c.env.DB, auth, drive.id)) return c.json({ error: "use_polling" }, 403);
     const headers = new Headers(c.req.raw.headers);
-    headers.delete("Cookie");
-    headers.delete("X-OpenDrive-Session-Hash");
-    if (auth.sessionHash) headers.set("X-OpenDrive-Session-Hash", auth.sessionHash);
-    return stub.fetch(new Request(c.req.raw, { headers }));
+    for (const name of ["Cookie", "Authorization", "X-API-Key"]) headers.delete(name);
+    headers.set("X-OpenDrive-Identity", JSON.stringify({
+      driveId: drive.id, keyId: auth.tokenId, sessionHash: auth.sessionHash ?? null,
+    }));
+    return stub.fetch(new Request(new URL(c.req.url).origin + "/events", { headers }));
   }
 
   const sinceSeq = Number(c.req.query("since_seq") || "0");
   const limit = Number(c.req.query("limit") || "100");
   const events = await stub.listEvents(Number.isFinite(sinceSeq) ? sinceSeq : 0, Number.isFinite(limit) ? limit : 100);
 
-  // Filter events by sandbox folder prefix if applicable
-  const filtered =
-    auth.tokenType === "sandbox_token" && auth.scopedFolderPrefix
-      ? events.filter(
-          (e) =>
-            e.path === auth.scopedFolderPrefix ||
-            e.path.startsWith(`${auth.scopedFolderPrefix}/`)
-        )
-      : events;
+  const filtered = await filterReadablePaths(c.env.DB, auth, drive.id, events);
 
   const latestSeq = events.length > 0 ? events[events.length - 1].seq : sinceSeq;
   return c.json({
